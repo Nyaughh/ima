@@ -178,7 +178,7 @@ With neither of the last two set, sign-ups are closed.
 
 - **Deploying.** The backend runs locally and is written to run on Vercel with Turso, but it has not been deployed, so the README card has no public URL yet.
 - **Android, past the emulator.** Checked on an Android 11 emulator only. Not yet run on Android 12 or newer (which is stricter about starting a service in the background) or on a real phone, and no game was installed to see one detected. There is no signing key and no store listing.
-- **iOS.** Not started. iOS cannot read other apps' usage in the background; see `docs/PLAN.md` for what an iOS app can do.
+- **iOS.** Not started: it cannot be built or run from the Windows machine this was written on, and nothing here is shipped unrun. iOS cannot read other apps' usage in the background; see `docs/PLAN.md` for what an iOS app can do.
 - **macOS and Linux trackers.** `ima-core` is ready for them; each needs its own small platform layer.
 - **Game detection** is a heuristic on Windows (launcher library folders, a short known list, and "*app* is a game" in the menu); on Android it is what the app declares.
 - **Album art** is not uploaded, so cards show an icon rather than a cover.
