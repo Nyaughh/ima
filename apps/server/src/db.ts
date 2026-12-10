@@ -45,6 +45,12 @@ const SCHEMA = [
   ) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS sessions_user_time ON sessions(user_id, started_at)`,
   `CREATE INDEX IF NOT EXISTS sessions_open ON sessions(user_id) WHERE ended_at IS NULL`,
+  // Short-lived, single-use codes for adding a device to a handle.
+  `CREATE TABLE IF NOT EXISTS pairings (
+    code_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    expires_at INTEGER NOT NULL
+  ) WITHOUT ROWID`,
 ];
 
 export async function migrate(db: Db): Promise<void> {

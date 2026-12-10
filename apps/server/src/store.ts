@@ -1,7 +1,7 @@
 // Everything that reads or writes the database. Each public request is one
 // round trip (a batch), which is what matters when the database is remote.
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { CATEGORIES, HANDLE, LIVE_WINDOW_MS, type Activity, type AppTotal, type Category, type HistoryResponse, type NowResponse, type Range } from "@ima/core";
 import type { InStatement, Row } from "@libsql/client";
 import type { Db } from "./db.ts";
@@ -81,7 +81,14 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
   const found = await db.execute({ sql: `SELECT id, (SELECT COUNT(*) FROM devices WHERE user_id = users.id) AS devices FROM users WHERE handle = ?`, args: [handle] });
   const user = found.rows[0];
   if (user) {
-    if (!signedIn || signedIn.userId !== Number(user.id)) throw new HttpError(409, "that handle is taken");
+    // Joining a handle that exists takes one of its keys, or a pairing code
+    // that one of its devices asked for. A code works once.
+    const mine = signedIn?.userId === Number(user.id);
+    if (!mine) {
+      const code = normalCode(b.pair);
+      const used = code ? await db.execute({ sql: `DELETE FROM pairings WHERE code_hash = ? AND user_id = ? AND expires_at > ?`, args: [hashKey(code), Number(user.id), now] }) : null;
+      if (!used?.rowsAffected) throw new HttpError(409, code ? "that pairing code is wrong or has expired" : "that handle is taken");
+    }
     if (Number(user.devices) >= MAX_DEVICES) throw new HttpError(409, "that handle has too many devices");
   } else if (gate.inviteCode) {
     if (!sameSecret(String(b.invite ?? ""), gate.inviteCode)) throw new HttpError(403, "that invite code is not right");
@@ -105,6 +112,29 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     throw err;
   }
   return { handle, created: !user };
+}
+
+const PAIRING_MS = 10 * 60_000;
+// No 0/O or 1/I, so a code can be read aloud or typed from another screen.
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function normalCode(v: unknown): string | null {
+  const code = String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return code.length === 8 ? code : null;
+}
+
+/** A code that lets one more device join this device's handle. */
+export async function createPairing(db: Db, device: Device, now: number): Promise<{ code: string; expires: number }> {
+  const code = Array.from(randomBytes(8), (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join("");
+  const expires = now + PAIRING_MS;
+  await db.batch(
+    [
+      { sql: `DELETE FROM pairings WHERE expires_at <= ? OR user_id = ?`, args: [now, device.userId] },
+      { sql: `INSERT INTO pairings (code_hash, user_id, expires_at) VALUES (?, ?, ?)`, args: [hashKey(code), device.userId, expires] },
+    ],
+    "write",
+  );
+  return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expires };
 }
 
 // --- Sync -------------------------------------------------------------------

@@ -11,8 +11,11 @@ use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use super::paths::Paths;
 
 pub const USAGE: &str = "ima                 run the tracker in the tray
-ima setup --server URL --handle NAME [--invite CODE] [--device NAME]
-ima --version";
+ima setup --server URL --handle NAME [--invite CODE | --pair CODE] [--device NAME]
+ima --version
+
+--invite  for a new handle, when the server asks for an invite code
+--pair    to join a handle you already have: the code from \"Add a device\"";
 
 /// Prints to the terminal the command was run from. A tray app has no console
 /// of its own, so it borrows its parent's.
@@ -43,7 +46,7 @@ pub fn setup(args: &[String], paths: &Paths) {
     // Setting up twice keeps the same key, so the server sees the same device.
     let keys = paths.keys();
     let key = keys.load(&server, &handle).unwrap_or_else(id::device_key);
-    if let Err(why) = sync::register(&Http::new(), &server, &handle, &key, &device, "windows", flag(args, "--invite")) {
+    if let Err(why) = sync::register(&Http::new(), &server, &handle, &key, &device, "windows", flag(args, "--invite"), flag(args, "--pair")) {
         fail(&why);
     }
     if !keys.save(&server, &handle, &key) {

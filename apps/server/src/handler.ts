@@ -7,7 +7,7 @@ import { displayOptions, RANGES, type Params, type Range } from "@ima/core";
 import { resolveTheme } from "@ima/themes";
 import { migrate, type Db } from "./db.ts";
 import { homePage, profilePage, widgetPage } from "./pages.ts";
-import { applySync, deviceByKey, getHistory, getNow, getUser, HttpError, register, type Device, type SignupGate } from "./store.ts";
+import { applySync, createPairing, deviceByKey, getHistory, getNow, getUser, HttpError, register, type Device, type SignupGate } from "./store.ts";
 
 export interface Env {
   db: Db;
@@ -77,6 +77,11 @@ async function route(req: Request, env: Env): Promise<Response> {
       const device = await signedIn(req, db);
       if (!device) throw new HttpError(401, "this device is not registered");
       return json({ ok: true, ...(await applySync(db, device, await readJson(req), now)) });
+    }
+    if (path === "/v1/pair") {
+      const device = await signedIn(req, db);
+      if (!device) throw new HttpError(401, "this device is not registered");
+      return json({ ok: true, handle: device.handle, ...(await createPairing(db, device, now)) });
     }
     if (path === "/v1/register") {
       const body = await readJson(req);

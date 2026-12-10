@@ -24,7 +24,7 @@ use std::{
 use ima_core::{
     config::toggle,
     games,
-    sync::{Http, Msg, Worker, LINK_NOT_REGISTERED, LINK_OFFLINE},
+    sync::{pairing_code, Http, Msg, Worker, LINK_NOT_REGISTERED, LINK_OFFLINE},
     Category, Config, Engine, Foreground, Media, Session, Signal,
 };
 use windows_sys::Win32::{
@@ -41,8 +41,8 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, GetMessageW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, HICON,
-            MSG, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+            CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, GetMessageW, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, HICON,
+            MB_OK, MB_SETFOREGROUND, MSG, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
         },
     },
 };
@@ -92,6 +92,7 @@ const ID_AUTOSTART: usize = 10;
 const ID_PROFILE: usize = 11;
 const ID_SETTINGS: usize = 12;
 const ID_QUIT: usize = 13;
+const ID_PAIR: usize = 14;
 const ID_UNHIDE: usize = 1000;
 
 struct App {
@@ -383,6 +384,7 @@ impl App {
         menu.separator();
         if cfg.is_set_up() {
             menu.item(ID_PROFILE, "Open profile", false);
+            menu.item(ID_PAIR, "Add a device", false);
         }
         menu.item(ID_SETTINGS, "Settings file", false);
         menu.item(ID_QUIT, "Quit", false);
@@ -421,6 +423,7 @@ impl App {
             }
             ID_AUTOSTART => return autostart::set(!autostart::is_on()),
             ID_PROFILE => return open(&format!("{}/u/{}", cfg.server.trim_end_matches('/'), cfg.handle)),
+            ID_PAIR => return show_pairing_code(cfg.server, cfg.handle, self.key()),
             ID_SETTINGS => {
                 // Make sure there is a file to open.
                 if !self.paths.config.exists() {
@@ -465,6 +468,18 @@ impl App {
         }
         tray::remove(self.hwnd);
     }
+}
+
+/// Asks the server for a pairing code and shows it. On its own thread: the
+/// request can take a moment and the message box waits for the person.
+fn show_pairing_code(server: String, handle: String, key: Option<String>) {
+    let _ = std::thread::Builder::new().name("ima-pair".into()).spawn(move || {
+        let text = match key.ok_or_else(|| "This device is not set up yet.".to_string()).and_then(|key| pairing_code(&Http::new(), &server, &key)) {
+            Ok(code) => format!("{code}\n\nOn the new device, enter this code within 10 minutes.\n\nServer: {server}\nHandle: {handle}"),
+            Err(why) => format!("Could not get a code: {why}"),
+        };
+        unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("ima · add a device").as_ptr(), MB_OK | MB_SETFOREGROUND) };
+    });
 }
 
 fn open(target: &str) {

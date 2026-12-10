@@ -89,7 +89,10 @@ export interface RegisterRequest {
   /** Made on the device; the server keeps only a hash. */
   key: string;
   device: { name: string; platform: string };
+  /** For a new handle, when the server asks for an invite code. */
   invite?: string;
+  /** For a handle that exists: a code from POST /v1/pair on one of its devices. */
+  pair?: string;
 }
 
 /** A device is live while it has checked in within this long. */

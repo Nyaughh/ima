@@ -154,6 +154,27 @@ test("handles: taken, closed sign-ups, invite codes, adding a device", async () 
   assert.equal((await invite.register("aarin", KEY, { invite: "letmein" })).status, 200);
 });
 
+test("a pairing code adds one device, once, and only for a while", async () => {
+  const s = server();
+  await s.register();
+  assert.equal((await s.call("POST", "/v1/pair")).status, 401);
+
+  const first = (await s.call("POST", "/v1/pair", undefined, KEY)).body as { code: string; expires: number };
+  assert.match(first.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(first.expires, T0 + 10 * 60_000);
+
+  const phone = { name: "phone", platform: "android" };
+  assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: phone, pair: "AAAA-AAAA" })).status, 409);
+  // Typed in lower case without the dash still works.
+  assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: phone, pair: first.code.toLowerCase().replace("-", "") })).status, 200);
+  assert.equal((await s.sync([], [], {}, OTHER_KEY)).status, 200);
+  assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: "t".repeat(48), device: phone, pair: first.code })).status, 409, "a code works once");
+
+  const late = (await s.call("POST", "/v1/pair", undefined, KEY)).body as { code: string };
+  s.clock.now += 11 * 60_000;
+  assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: "t".repeat(48), device: phone, pair: late.code })).status, 409, "and not after ten minutes");
+});
+
 test("cards render the live activity in each layout and theme", async () => {
   const s = server();
   await s.register();

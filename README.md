@@ -4,6 +4,20 @@ Shows what you are doing right now (the app in front, what is playing, the game 
 
 *ima* (今) is Japanese for "now". It is a sibling of [kofuda](https://kofuda.lh3k.dev): same themes, same card frame.
 
+## Decisions
+
+| Question | Choice | Why |
+| --- | --- | --- |
+| Name | ima | Short, a sibling to kofuda, and unlike "rn" it is not read as React Native |
+| Desktop tracker | Rust on plain Win32, no webview | The only way to sit at a few MB and zero idle CPU all day |
+| Backend | One web-standard `Request -> Response` handler | Runs unchanged locally, self-hosted, or as a Vercel Function |
+| Database | SQLite everywhere: a file locally, Turso when hosted | No account needed to develop or self-host, and the tested code path is the deployed one |
+| Hosting | Vercel | Same as kofuda; a CDN in front of the card and JSON keeps polling cheap |
+| Live updates | The widget polls a CDN-cached JSON endpoint | No connection held open per visitor; a hidden tab stops polling |
+| Mobile | Expo for the screens, native Kotlin for the Android tracking service | Shares the TypeScript packages; tracking has to be native to run in the background |
+| Accounts | None: a handle, and a key each device makes for itself | Nothing to sign in to; a new device is added with a short code from one you already have |
+| Android foreground app | Usage events read every 15 s while the screen is on | Android has no callback for it short of an accessibility service, which is far more access than this needs |
+
 ## What is here
 
 ```
