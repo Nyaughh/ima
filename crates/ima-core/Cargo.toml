@@ -1,0 +1,13 @@
+[package]
+name = "ima-core"
+description = "What every ima tracker shares: settings, the privacy filter, sessions and sync"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+getrandom = "0.2"
+# The OS's own TLS, so the tracker carries no crypto library of its own.
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+native-tls = "0.2"

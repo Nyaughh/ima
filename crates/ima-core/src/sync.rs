@@ -1,0 +1,433 @@
+//! Getting sessions to the backend.
+//!
+//! One worker thread owns the outbox. It sleeps on its channel until there is
+//! something to send, batches what arrives close together, and retries with a
+//! growing delay when the network is down. Everything it sends is an upsert
+//! keyed by the session's id, so sending twice is harmless.
+
+use std::{
+    collections::VecDeque,
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc::{Receiver, RecvTimeoutError},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use serde_json::json;
+
+use crate::Session;
+
+/// Changes that arrive within this long go out as one request.
+const DEBOUNCE: Duration = Duration::from_millis(1500);
+const RETRY_MIN: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(300);
+/// Most sessions in one request, and most kept while offline.
+const BATCH: usize = 200;
+const KEEP: usize = 5000;
+
+pub const LINK_OK: u8 = 0;
+pub const LINK_OFFLINE: u8 = 1;
+pub const LINK_NOT_REGISTERED: u8 = 2;
+
+pub enum Msg {
+    Upsert(Session),
+    /// "Still here": sent on a slow timer while something is live.
+    Beat,
+    Settings { public_history: bool },
+    /// The server or key changed.
+    Account { server: String, key: Option<String> },
+    Quit,
+}
+
+/// How a request gets to the server. A trait so tests need no network.
+pub trait Transport: Send {
+    /// POSTs JSON; returns the HTTP status and body, or why it could not connect.
+    fn post(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<(u16, String), String>;
+}
+
+pub struct Http(ureq::Agent);
+
+impl Http {
+    pub fn new() -> Self {
+        let mut builder = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .max_idle_connections(1)
+            .user_agent(concat!("ima-tracker/", env!("CARGO_PKG_VERSION")));
+        if let Ok(tls) = native_tls::TlsConnector::new() {
+            builder = builder.tls_connector(Arc::new(tls));
+        }
+        Self(builder.build())
+    }
+}
+
+impl Default for Http {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Transport for Http {
+    fn post(&self, url: &str, bearer: Option<&str>, body: &str) -> Result<(u16, String), String> {
+        let mut req = self.0.post(url).set("Content-Type", "application/json");
+        if let Some(key) = bearer {
+            req = req.set("Authorization", &format!("Bearer {key}"));
+        }
+        match req.send_string(body) {
+            Ok(res) => Ok((res.status(), res.into_string().unwrap_or_default())),
+            Err(ureq::Error::Status(code, res)) => Ok((code, res.into_string().unwrap_or_default())),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+fn error_text(body: &str, status: u16) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+        .unwrap_or_else(|| format!("the server answered {status}"))
+}
+
+/// Claims a handle, or adds this device to one, with a key made on the device.
+pub fn register(transport: &dyn Transport, server: &str, handle: &str, key: &str, device: &str, platform: &str, invite: Option<&str>) -> Result<(), String> {
+    let body = json!({ "handle": handle, "key": key, "device": { "name": device, "platform": platform }, "invite": invite });
+    let (status, text) = transport.post(&format!("{}/v1/register", server.trim_end_matches('/')), None, &body.to_string())?;
+    if status == 200 {
+        Ok(())
+    } else {
+        Err(error_text(&text, status))
+    }
+}
+
+/// What is waiting to be sent, and what the device considers live.
+#[derive(Default)]
+pub struct Outbox {
+    pending: VecDeque<Session>,
+    open: Vec<String>,
+    public_history: Option<bool>,
+    settings_sent: Option<bool>,
+}
+
+impl Outbox {
+    pub fn push(&mut self, s: Session) {
+        self.open.retain(|id| *id != s.id);
+        if s.end.is_none() {
+            self.open.push(s.id.clone());
+        }
+        // Only the latest state of a session matters.
+        match self.pending.iter_mut().find(|p| p.id == s.id) {
+            Some(p) => *p = s,
+            None => self.pending.push_back(s),
+        }
+        while self.pending.len() > KEEP {
+            self.pending.pop_front();
+        }
+    }
+
+    pub fn set_public_history(&mut self, on: bool) {
+        self.public_history = Some(on);
+    }
+
+    pub fn has_work(&self) -> bool {
+        !self.pending.is_empty() || self.public_history != self.settings_sent
+    }
+
+    pub fn has_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    /// The next request body and how many pending sessions it carries.
+    pub fn payload(&self, now: u64, utc_offset: i32) -> (String, usize) {
+        let count = self.pending.len().min(BATCH);
+        let sessions: Vec<&Session> = self.pending.iter().take(count).collect();
+        let mut body = json!({ "v": 1, "now": now, "utc_offset": utc_offset, "sessions": sessions, "open": self.open });
+        if let Some(on) = self.public_history.filter(|on| Some(*on) != self.settings_sent) {
+            body["settings"] = json!({ "public_history": on });
+        }
+        (body.to_string(), count)
+    }
+
+    pub fn sent(&mut self, count: usize) {
+        self.pending.drain(..count.min(self.pending.len()));
+        self.settings_sent = self.public_history.or(self.settings_sent);
+    }
+
+    fn drop_batch(&mut self) {
+        let count = self.pending.len().min(BATCH);
+        self.pending.drain(..count);
+    }
+
+    fn spill(&self) -> String {
+        serde_json::to_string(&self.pending).unwrap_or_else(|_| "[]".into())
+    }
+
+    fn restore(&mut self, text: &str) {
+        if let Ok(saved) = serde_json::from_str::<Vec<Session>>(text) {
+            for mut s in saved {
+                // Anything left open by a previous run ended when that run did;
+                // the server closes it at the last time it heard from us.
+                if s.end.is_none() {
+                    continue;
+                }
+                s.end = s.end.map(|e| e.max(s.start));
+                self.pending.push_back(s);
+            }
+        }
+    }
+}
+
+pub struct Worker {
+    pub rx: Receiver<Msg>,
+    pub transport: Box<dyn Transport>,
+    pub server: String,
+    pub key: Option<String>,
+    /// Where unsent sessions are kept across restarts. Written only when a
+    /// send fails or on quit, never on a timer.
+    pub spill: PathBuf,
+    pub link: Arc<AtomicU8>,
+    pub now: fn() -> u64,
+    pub utc_offset: fn() -> i32,
+}
+
+enum Outcome {
+    Sent,
+    Retry,
+    Unauthorized,
+    Rejected,
+}
+
+impl Worker {
+    fn send(&self, outbox: &mut Outbox) -> Outcome {
+        let Some(key) = self.key.as_deref().filter(|_| !self.server.is_empty()) else { return Outcome::Unauthorized };
+        let (body, count) = outbox.payload((self.now)(), (self.utc_offset)());
+        match self.transport.post(&format!("{}/v1/sync", self.server.trim_end_matches('/')), Some(key), &body) {
+            Ok((200, _)) => {
+                outbox.sent(count);
+                Outcome::Sent
+            }
+            Ok((401 | 403, _)) => Outcome::Unauthorized,
+            // The server will never accept this batch; resending it forever
+            // would block everything behind it.
+            Ok((400..=499, _)) => {
+                outbox.drop_batch();
+                Outcome::Rejected
+            }
+            Ok(_) | Err(_) => Outcome::Retry,
+        }
+    }
+
+    fn save(&self, outbox: &Outbox) {
+        if outbox.pending.is_empty() {
+            let _ = fs::remove_file(&self.spill);
+        } else {
+            if let Some(dir) = self.spill.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = fs::write(&self.spill, outbox.spill());
+        }
+    }
+
+    pub fn run(mut self) {
+        let mut outbox = Outbox::default();
+        let mut spilled = false;
+        if let Ok(text) = fs::read_to_string(&self.spill) {
+            outbox.restore(&text);
+            spilled = true;
+        }
+        self.link.store(if self.key.is_some() { LINK_OK } else { LINK_NOT_REGISTERED }, Ordering::Relaxed);
+
+        // `due` is when to send next; None means asleep until a message comes.
+        let mut due = outbox.has_work().then(Instant::now);
+        let mut retry = RETRY_MIN;
+        let mut retrying = false;
+
+        loop {
+            let msg = match due {
+                None => match self.rx.recv() {
+                    Ok(m) => Some(m),
+                    Err(_) => Some(Msg::Quit),
+                },
+                Some(at) => match self.rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                    Ok(m) => Some(m),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => Some(Msg::Quit),
+                },
+            };
+
+            match msg {
+                Some(Msg::Upsert(s)) => {
+                    outbox.push(s);
+                    if !retrying && self.key.is_some() {
+                        due = Some(due.unwrap_or_else(|| Instant::now() + DEBOUNCE));
+                    }
+                }
+                Some(Msg::Settings { public_history }) => {
+                    outbox.set_public_history(public_history);
+                    if !retrying && self.key.is_some() && outbox.has_work() {
+                        due = Some(due.unwrap_or_else(|| Instant::now() + DEBOUNCE));
+                    }
+                }
+                Some(Msg::Beat) => {
+                    if !retrying && self.key.is_some() && (outbox.has_open() || outbox.has_work()) {
+                        due = Some(Instant::now());
+                    }
+                }
+                Some(Msg::Account { server, key }) => {
+                    self.server = server;
+                    self.key = key;
+                    retrying = false;
+                    retry = RETRY_MIN;
+                    self.link.store(if self.key.is_some() { LINK_OK } else { LINK_NOT_REGISTERED }, Ordering::Relaxed);
+                    due = (self.key.is_some() && (outbox.has_work() || outbox.has_open())).then(Instant::now);
+                }
+                Some(Msg::Quit) => {
+                    if outbox.has_work() && self.key.is_some() {
+                        let _ = self.send(&mut outbox);
+                    }
+                    if spilled || !outbox.pending.is_empty() {
+                        self.save(&outbox);
+                    }
+                    return;
+                }
+                None => match self.send(&mut outbox) {
+                    Outcome::Sent | Outcome::Rejected => {
+                        self.link.store(LINK_OK, Ordering::Relaxed);
+                        retrying = false;
+                        retry = RETRY_MIN;
+                        due = outbox.has_work().then(Instant::now);
+                        if spilled && outbox.pending.is_empty() {
+                            self.save(&outbox);
+                            spilled = false;
+                        }
+                    }
+                    Outcome::Retry => {
+                        self.link.store(LINK_OFFLINE, Ordering::Relaxed);
+                        retrying = true;
+                        due = Some(Instant::now() + retry);
+                        retry = (retry * 2).min(RETRY_MAX);
+                        self.save(&outbox);
+                        spilled = true;
+                    }
+                    Outcome::Unauthorized => {
+                        // Nothing to do until the person sets the tracker up.
+                        self.link.store(LINK_NOT_REGISTERED, Ordering::Relaxed);
+                        retrying = false;
+                        due = None;
+                        self.save(&outbox);
+                        spilled = true;
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Category;
+    use std::sync::{mpsc, Mutex};
+
+    fn session(id: &str, end: Option<u64>) -> Session {
+        Session { id: id.into(), category: Category::Music, app: "spotify.exe".into(), name: "Spotify".into(), title: Some("Plastic Love".into()), detail: None, start: 1000, end }
+    }
+
+    #[test]
+    fn the_outbox_keeps_only_the_latest_state_and_tracks_what_is_open() {
+        let mut o = Outbox::default();
+        o.push(session("a", None));
+        o.push(session("b", None));
+        o.push(session("a", Some(2000)));
+        let (body, count) = o.payload(5000, 330);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(v["sessions"][0]["end"], 2000);
+        assert_eq!(v["open"], json!(["b"]));
+        assert_eq!((v["v"].as_u64(), v["now"].as_u64(), v["utc_offset"].as_i64()), (Some(1), Some(5000), Some(330)));
+        assert!(v.get("settings").is_none());
+
+        o.sent(count);
+        assert!(!o.has_work());
+        assert!(o.has_open(), "b is still live, so heartbeats continue");
+    }
+
+    #[test]
+    fn a_setting_is_sent_once() {
+        let mut o = Outbox::default();
+        o.set_public_history(true);
+        assert!(o.has_work());
+        let (body, count) = o.payload(1, 0);
+        assert!(body.contains(r#""settings":{"public_history":true}"#));
+        o.sent(count);
+        assert!(!o.has_work());
+        assert!(!o.payload(2, 0).0.contains("settings"));
+    }
+
+    struct Fake {
+        calls: Arc<Mutex<Vec<String>>>,
+        answers: Mutex<VecDeque<Result<(u16, String), String>>>,
+    }
+
+    impl Transport for Fake {
+        fn post(&self, _url: &str, _bearer: Option<&str>, body: &str) -> Result<(u16, String), String> {
+            self.calls.lock().unwrap().push(body.to_string());
+            self.answers.lock().unwrap().pop_front().unwrap_or(Ok((200, "{}".into())))
+        }
+    }
+
+    fn worker(answers: Vec<Result<(u16, String), String>>, key: Option<&str>) -> (mpsc::Sender<Msg>, Arc<Mutex<Vec<String>>>, Arc<AtomicU8>, std::thread::JoinHandle<()>, PathBuf) {
+        let (tx, rx) = mpsc::channel();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let link = Arc::new(AtomicU8::new(LINK_OK));
+        let spill = std::env::temp_dir().join(format!("ima-test-{}.json", crate::id::session_id(0)));
+        let w = Worker {
+            rx,
+            transport: Box::new(Fake { calls: calls.clone(), answers: Mutex::new(answers.into()) }),
+            server: "http://test".into(),
+            key: key.map(str::to_string),
+            spill: spill.clone(),
+            link: link.clone(),
+            now: || 9000,
+            utc_offset: || 0,
+        };
+        (tx, calls, link, std::thread::spawn(move || w.run()), spill)
+    }
+
+    #[test]
+    fn with_no_key_nothing_is_ever_sent() {
+        let (tx, calls, link, thread, spill) = worker(vec![], None);
+        tx.send(Msg::Upsert(session("a", Some(2000)))).unwrap();
+        tx.send(Msg::Beat).unwrap();
+        tx.send(Msg::Quit).unwrap();
+        thread.join().unwrap();
+        assert!(calls.lock().unwrap().is_empty());
+        assert_eq!(link.load(Ordering::Relaxed), LINK_NOT_REGISTERED);
+        assert!(fs::read_to_string(&spill).unwrap().contains("Plastic Love"), "kept for when the tracker is set up");
+        let _ = fs::remove_file(spill);
+    }
+
+    #[test]
+    fn what_fails_to_send_is_kept_on_disk_and_sent_next_time() {
+        let (tx, calls, _, thread, spill) = worker(vec![Err("offline".into())], Some("key"));
+        tx.send(Msg::Upsert(session("a", Some(2000)))).unwrap();
+        tx.send(Msg::Quit).unwrap();
+        thread.join().unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert!(fs::read_to_string(&spill).unwrap().contains("Plastic Love"));
+
+        // The next run picks the file up and sends it without being asked.
+        let (tx2, rx2) = mpsc::channel();
+        let calls2 = Arc::new(Mutex::new(Vec::new()));
+        let w = Worker { rx: rx2, transport: Box::new(Fake { calls: calls2.clone(), answers: Mutex::new(VecDeque::new()) }), server: "http://test".into(), key: Some("key".into()), spill: spill.clone(), link: Arc::new(AtomicU8::new(0)), now: || 9000, utc_offset: || 0 };
+        let thread = std::thread::spawn(move || w.run());
+        std::thread::sleep(Duration::from_millis(200));
+        tx2.send(Msg::Quit).unwrap();
+        thread.join().unwrap();
+        assert!(calls2.lock().unwrap()[0].contains("Plastic Love"));
+        assert!(!spill.exists(), "nothing left to keep");
+    }
+}

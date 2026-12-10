@@ -1,0 +1,158 @@
+// The whole backend as one web-standard handler: Request in, Response out.
+// It runs the same under the local dev server, a plain Node process, or a
+// Vercel Function.
+
+import { compactCard, messageCard, nowCard, todayCard } from "@ima/card";
+import { displayOptions, RANGES, type Params, type Range } from "@ima/core";
+import { resolveTheme } from "@ima/themes";
+import { migrate, type Db } from "./db.ts";
+import { homePage, profilePage, widgetPage } from "./pages.ts";
+import { applySync, deviceByKey, getHistory, getNow, getUser, HttpError, register, type Device, type SignupGate } from "./store.ts";
+
+export interface Env {
+  db: Db;
+  signup: SignupGate;
+  /** The built widget script, when this process serves it itself. */
+  embed?: () => string | null;
+  now?: () => number;
+}
+
+const MAX_BODY = 256 * 1024;
+const CORS = { "Access-Control-Allow-Origin": "*" };
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS, ...headers } });
+
+const svg = (body: string, cache: string) =>
+  new Response(body, {
+    headers: {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Cache-Control": cache,
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+
+const html = (body: string, frameable = false) =>
+  new Response(body, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "public, max-age=0, s-maxage=300",
+      "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'${frameable ? "" : "; frame-ancestors 'none'"}`,
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+
+/** CDN lifetime in seconds, served stale for `stale` more while it refreshes. */
+const cdn = (fresh: number, stale: number) => `public, max-age=0, s-maxage=${fresh}, stale-while-revalidate=${stale}`;
+
+async function signedIn(req: Request, db: Db): Promise<Device | null> {
+  const key = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
+  return key ? deviceByKey(db, key) : null;
+}
+
+async function readJson(req: Request): Promise<unknown> {
+  if (Number(req.headers.get("content-length")) > MAX_BODY) throw new HttpError(413, "that is too large");
+  const raw = await req.text();
+  if (raw.length > MAX_BODY) throw new HttpError(413, "that is too large");
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "that is not JSON");
+  }
+}
+
+async function route(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const now = env.now?.() ?? Date.now();
+  const { db } = env;
+
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Allow-Headers": "authorization, content-type", "Access-Control-Max-Age": "86400" } });
+  }
+
+  if (req.method === "POST") {
+    if (path === "/v1/sync") {
+      const device = await signedIn(req, db);
+      if (!device) throw new HttpError(401, "this device is not registered");
+      return json({ ok: true, ...(await applySync(db, device, await readJson(req), now)) });
+    }
+    if (path === "/v1/register") {
+      const body = await readJson(req);
+      return json({ ok: true, ...(await register(db, body, await signedIn(req, db), env.signup, now)) });
+    }
+    throw new HttpError(404, "not found");
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
+
+  if (path === "/") return html(homePage());
+  if (path === "/embed.js") {
+    const js = env.embed?.();
+    if (!js) throw new HttpError(404, "the widget has not been built");
+    return new Response(js, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": cdn(300, 86400), ...CORS } });
+  }
+
+  const match = /^\/u\/([^/]+)(?:\/([\w.]+))?$/.exec(path);
+  if (!match) throw new HttpError(404, "not found");
+  const handle = decodeURIComponent(match[1]!).toLowerCase();
+  const what = match[2] ?? "";
+  const q: Params = Object.fromEntries(url.searchParams);
+
+  if (what === "now.json") {
+    const data = await getNow(db, handle, now);
+    if (!data) throw new HttpError(404, "no one here by that name");
+    return json(data, 200, { "Cache-Control": cdn(5, 10) });
+  }
+
+  if (what === "history.json") {
+    const user = await getUser(db, handle);
+    if (!user) throw new HttpError(404, "no one here by that name");
+    if (!user.publicHistory && (await signedIn(req, db))?.userId !== user.id) throw new HttpError(403, "this history is private");
+    const range = (RANGES as readonly string[]).includes(q.range ?? "") ? (q.range as Range) : "today";
+    const data = await getHistory(db, user, range, now, Number(q.limit) || 50);
+    return json(data, 200, { "Cache-Control": user.publicHistory ? cdn(30, 60) : "private, no-store", Vary: "Authorization" });
+  }
+
+  if (what === "card.svg") {
+    // Always a 200 with a card: image proxies show a broken image otherwise.
+    const t = resolveTheme(q);
+    const o = displayOptions(q);
+    if (o.layout === "today") {
+      const user = await getUser(db, handle);
+      if (!user) return svg(messageCard(t, "Unavailable", "no one here by that name", o.width), cdn(60, 0));
+      if (!user.publicHistory) return svg(messageCard(t, "Private", "this history is not shared", o.width), cdn(60, 0));
+      return svg(todayCard(await getHistory(db, user, o.range, now, 1), t, o), cdn(120, 600));
+    }
+    const data = await getNow(db, handle, now);
+    if (!data) return svg(messageCard(t, "Unavailable", "no one here by that name", o.width), cdn(60, 0));
+    return svg(o.layout === "compact" ? compactCard(data, t, o) : nowCard(data, t, o), cdn(15, 60));
+  }
+
+  if (what === "widget") return html(widgetPage(handle, q), true);
+  if (what === "") {
+    const user = await getUser(db, handle);
+    if (!user) throw new HttpError(404, "no one here by that name");
+    return html(profilePage(user.handle, user.publicHistory, q));
+  }
+  throw new HttpError(404, "not found");
+}
+
+export function createHandler(env: Env): (req: Request) => Promise<Response> {
+  let ready: Promise<void> | undefined;
+  return async (req) => {
+    try {
+      // Tables are made on the first request an instance serves.
+      ready ??= migrate(env.db).catch((err) => {
+        ready = undefined;
+        throw err;
+      });
+      await ready;
+      return await route(req, env);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      console.error(err);
+      return json({ error: "something went wrong" }, 500);
+    }
+  };
+}

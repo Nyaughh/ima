@@ -1,0 +1,14 @@
+{
+  "name": "@ima/widget",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.ts"
+  },
+  "dependencies": {
+    "@ima/client": "workspace:*",
+    "@ima/core": "workspace:*",
+    "@ima/themes": "workspace:*"
+  }
+}

@@ -1,0 +1,293 @@
+// Everything that reads or writes the database. Each public request is one
+// round trip (a batch), which is what matters when the database is remote.
+
+import { createHash, timingSafeEqual } from "node:crypto";
+import { CATEGORIES, HANDLE, LIVE_WINDOW_MS, type Activity, type AppTotal, type Category, type HistoryResponse, type NowResponse, type Range } from "@ima/core";
+import type { InStatement, Row } from "@libsql/client";
+import type { Db } from "./db.ts";
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const DAY = 86_400_000;
+const MAX_DEVICES = 10;
+const MAX_SESSIONS_PER_SYNC = 200;
+const MAX_OPEN = 16;
+/** Offline devices may replay this far back; anything older is dropped. */
+const MAX_REPLAY_MS = 14 * DAY;
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest();
+export const hashKey = (key: string) => sha256(key).toString("hex");
+export const sameSecret = (a: string, b: string) => timingSafeEqual(sha256(a), sha256(b));
+
+function text(v: unknown, max: number): string | null {
+  if (typeof v !== "string") return null;
+  return v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) || null;
+}
+
+// --- Devices and sign-up ----------------------------------------------------
+
+export interface Device {
+  id: number;
+  userId: number;
+  handle: string;
+  lastSeen: number;
+}
+
+export async function deviceByKey(db: Db, key: string): Promise<Device | null> {
+  if (!/^[\w-]{32,128}$/.test(key)) return null;
+  const res = await db.execute({
+    sql: `SELECT d.id, d.user_id, d.last_seen, u.handle FROM devices d JOIN users u ON u.id = d.user_id WHERE d.key_hash = ?`,
+    args: [hashKey(key)],
+  });
+  const row = res.rows[0];
+  return row ? { id: Number(row.id), userId: Number(row.user_id), handle: String(row.handle), lastSeen: Number(row.last_seen) } : null;
+}
+
+export interface SignupGate {
+  /** When set, a new handle needs this code. */
+  inviteCode?: string;
+  /** With no invite code set, sign-ups are closed unless this is on. */
+  open?: boolean;
+}
+
+/**
+ * Claims a handle for a new person, or adds a device to an existing one.
+ * `signedIn` is the device the request authenticated as, if any: adding a
+ * device to a handle that exists needs one of that person's keys.
+ */
+export async function register(db: Db, body: unknown, signedIn: Device | null, gate: SignupGate, now: number): Promise<{ handle: string; created: boolean }> {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const handle = String(b.handle ?? "").toLowerCase();
+  const key = String(b.key ?? "");
+  const dev = (b.device ?? {}) as Record<string, unknown>;
+  if (!HANDLE.test(handle)) throw new HttpError(400, "a handle is 2 to 24 letters, numbers, dashes or underscores");
+  if (!/^[\w-]{32,128}$/.test(key)) throw new HttpError(400, "the device key is not valid");
+  const name = text(dev.name, 60) ?? "device";
+  const platform = text(dev.platform, 20)?.toLowerCase() ?? "unknown";
+
+  const mine = await deviceByKey(db, key);
+  if (mine) {
+    // Running setup twice is fine; the same key on someone else's handle is not.
+    if (mine.handle === handle) return { handle, created: false };
+    throw new HttpError(409, "that device is registered under another handle");
+  }
+
+  const found = await db.execute({ sql: `SELECT id, (SELECT COUNT(*) FROM devices WHERE user_id = users.id) AS devices FROM users WHERE handle = ?`, args: [handle] });
+  const user = found.rows[0];
+  if (user) {
+    if (!signedIn || signedIn.userId !== Number(user.id)) throw new HttpError(409, "that handle is taken");
+    if (Number(user.devices) >= MAX_DEVICES) throw new HttpError(409, "that handle has too many devices");
+  } else if (gate.inviteCode) {
+    if (!sameSecret(String(b.invite ?? ""), gate.inviteCode)) throw new HttpError(403, "that invite code is not right");
+  } else if (!gate.open) {
+    throw new HttpError(403, "sign-ups are closed on this server");
+  }
+
+  try {
+    await db.batch(
+      [
+        { sql: `INSERT OR IGNORE INTO users (handle, created_at) VALUES (?, ?)`, args: [handle, now] },
+        {
+          sql: `INSERT INTO devices (user_id, name, platform, key_hash, created_at) SELECT id, ?, ?, ?, ? FROM users WHERE handle = ?`,
+          args: [name, platform, hashKey(key), now, handle],
+        },
+      ],
+      "write",
+    );
+  } catch (err) {
+    if (String((err as Error).message).includes("UNIQUE")) throw new HttpError(409, "that device is already registered");
+    throw err;
+  }
+  return { handle, created: !user };
+}
+
+// --- Sync -------------------------------------------------------------------
+
+/**
+ * Applies one message from a tracker. Sessions are upserted by their device
+ * id, anything the device no longer lists as open is closed, and the device
+ * is marked as seen. Idempotent, so a tracker can resend after a failure.
+ */
+export async function applySync(db: Db, device: Device, body: unknown, now: number): Promise<{ accepted: number; dropped: number }> {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const sent = Number(b.now);
+  if (b.v !== 1 || !Number.isFinite(sent)) throw new HttpError(400, "not a sync message this server understands");
+  const sessions = Array.isArray(b.sessions) ? b.sessions : [];
+  const open = Array.isArray(b.open) ? b.open.filter((id): id is string => typeof id === "string" && ID.test(id)) : [];
+  if (sessions.length > MAX_SESSIONS_PER_SYNC || open.length > MAX_OPEN) throw new HttpError(413, "too much in one sync");
+
+  // Times are the device's; shifting by the difference between its clock and
+  // ours keeps history right even when the device's clock is wrong.
+  const skew = now - sent;
+  const stmts: InStatement[] = [];
+  let dropped = 0;
+
+  for (const raw of sessions) {
+    const s = (raw ?? {}) as Record<string, unknown>;
+    const id = String(s.id ?? "");
+    const category = String(s.category ?? "") as Category;
+    const app = text(s.app, 120)?.toLowerCase();
+    const name = text(s.name, 80);
+    const start = Math.min(Number(s.start) + skew, now);
+    if (!ID.test(id) || !CATEGORIES.includes(category) || !app || !name || !Number.isFinite(start) || start < now - MAX_REPLAY_MS) {
+      dropped++;
+      continue;
+    }
+    const end = s.end == null ? null : Math.max(start, Math.min(Number(s.end) + skew, now));
+    if (end !== null && !Number.isFinite(end)) {
+      dropped++;
+      continue;
+    }
+    stmts.push({
+      sql: `INSERT INTO sessions (device_id, id, user_id, category, app, name, title, detail, started_at, ended_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (device_id, id) DO UPDATE SET name = excluded.name, title = excluded.title, detail = excluded.detail, ended_at = excluded.ended_at`,
+      args: [device.id, id, device.userId, category, app, name, text(s.title, 200), text(s.detail, 200), Math.round(start), end === null ? null : Math.round(end)],
+    });
+  }
+
+  // Self-healing: if an "ended" message was lost, the next message's open
+  // list closes the session at the last time we know the device was alive.
+  const lastAlive = device.lastSeen || now;
+  stmts.push({
+    sql: `UPDATE sessions SET ended_at = MAX(started_at, ?) WHERE device_id = ? AND ended_at IS NULL AND id NOT IN (${open.map(() => "?").join(",") || "''"})`,
+    args: [lastAlive, device.id, ...open],
+  });
+  stmts.push({ sql: `UPDATE devices SET last_seen = ? WHERE id = ?`, args: [now, device.id] });
+
+  const offset = Number(b.utc_offset);
+  if (Number.isInteger(offset) && Math.abs(offset) <= 14 * 60) {
+    stmts.push({ sql: `UPDATE users SET utc_offset = ? WHERE id = ?`, args: [offset, device.userId] });
+  }
+  const settings = (b.settings ?? {}) as Record<string, unknown>;
+  if (typeof settings.public_history === "boolean") {
+    stmts.push({ sql: `UPDATE users SET public_history = ? WHERE id = ?`, args: [settings.public_history ? 1 : 0, device.userId] });
+  }
+
+  await db.batch(stmts, "write");
+  return { accepted: sessions.length - dropped, dropped };
+}
+
+const ID = /^[\w-]{8,40}$/;
+
+// --- Reads ------------------------------------------------------------------
+
+export interface UserRow {
+  id: number;
+  handle: string;
+  publicHistory: boolean;
+  utcOffset: number;
+  lastSeen: number | null;
+}
+
+const USER_SQL = `SELECT u.id, u.handle, u.public_history, u.utc_offset, (SELECT MAX(last_seen) FROM devices WHERE user_id = u.id) AS last_seen FROM users u WHERE u.handle = ?`;
+
+function toUser(row: Row | undefined): UserRow | null {
+  if (!row) return null;
+  return { id: Number(row.id), handle: String(row.handle), publicHistory: Number(row.public_history) === 1, utcOffset: Number(row.utc_offset), lastSeen: Number(row.last_seen) || null };
+}
+
+function toActivity(row: Row, end: number | null): Activity {
+  return {
+    id: String(row.id),
+    category: String(row.category) as Category,
+    app: String(row.app),
+    name: String(row.name),
+    title: row.title == null ? null : String(row.title),
+    detail: row.detail == null ? null : String(row.detail),
+    start: Number(row.started_at),
+    end,
+    platform: String(row.platform),
+  };
+}
+
+export async function getUser(db: Db, handle: string): Promise<UserRow | null> {
+  if (!HANDLE.test(handle)) return null;
+  return toUser((await db.execute({ sql: USER_SQL, args: [handle] })).rows[0]);
+}
+
+/** What the person is doing now: open sessions on devices that are still checking in. */
+export async function getNow(db: Db, handle: string, now: number): Promise<NowResponse | null> {
+  if (!HANDLE.test(handle)) return null;
+  const [users, live] = await db.batch(
+    [
+      { sql: USER_SQL, args: [handle] },
+      {
+        sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform
+              FROM sessions s JOIN devices d ON d.id = s.device_id
+              WHERE s.user_id = (SELECT id FROM users WHERE handle = ?) AND s.ended_at IS NULL AND d.last_seen > ?
+              ORDER BY s.started_at DESC LIMIT 12`,
+        args: [handle, now - LIVE_WINDOW_MS],
+      },
+    ],
+    "read",
+  );
+  const user = toUser(users!.rows[0]);
+  if (!user) return null;
+  const activities = live!.rows.map((row) => toActivity(row, null));
+  return { handle: user.handle, online: activities.length > 0, lastSeen: user.lastSeen, at: now, activities };
+}
+
+/** The start of a range in the person's own timezone. */
+export function rangeStart(range: Range, utcOffsetMinutes: number, now: number): number {
+  const shift = utcOffsetMinutes * 60_000;
+  const dayStart = Math.floor((now + shift) / DAY) * DAY - shift;
+  return dayStart - (range === "week" ? 6 : range === "month" ? 29 : 0) * DAY;
+}
+
+/**
+ * Totals and recent sessions over a range. A session still open on a live
+ * device runs to now; one whose device went quiet ends when it was last seen.
+ * Only the part of a session inside the range is counted.
+ */
+export async function getHistory(db: Db, user: UserRow, range: Range, now: number, limit = 50): Promise<HistoryResponse> {
+  const from = rangeStart(range, user.utcOffset, now);
+  const end = `COALESCE(s.ended_at, CASE WHEN d.last_seen > :fresh THEN :to ELSE MAX(d.last_seen, s.started_at) END)`;
+  // Sessions longer than two days are rare enough that the lower bound, which
+  // keeps this an index range scan, is worth the undercount.
+  const where = `s.user_id = :user AND s.started_at < :to AND s.started_at >= :from - ${2 * DAY} AND ${end} > :from`;
+  const args = { user: user.id, from, to: now, fresh: now - LIVE_WINDOW_MS };
+
+  const [totals, recent] = await db.batch(
+    [
+      {
+        sql: `SELECT s.category, s.app, MAX(s.name) AS name, COUNT(*) AS sessions, SUM(MIN(${end}, :to) - MAX(s.started_at, :from)) AS ms
+              FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
+              GROUP BY s.category, s.app ORDER BY ms DESC LIMIT 100`,
+        args,
+      },
+      {
+        sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform,
+                CASE WHEN s.ended_at IS NULL AND d.last_seen > :fresh THEN NULL ELSE ${end} END AS ended
+              FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
+              ORDER BY s.started_at DESC LIMIT ${Math.max(1, Math.min(200, Math.floor(limit)))}`,
+        args,
+      },
+    ],
+    "read",
+  );
+
+  const apps: AppTotal[] = totals!.rows.map((r) => ({ category: String(r.category) as Category, app: String(r.app), name: String(r.name), ms: Number(r.ms), sessions: Number(r.sessions) }));
+  const byCategory: Partial<Record<Category, number>> = {};
+  for (const a of apps) byCategory[a.category] = (byCategory[a.category] ?? 0) + a.ms;
+  // Music plays over apps and games, so adding all three would count the same
+  // minutes twice. The total is time in apps and games, or music if that is
+  // all that is tracked.
+  const screen = (byCategory.app ?? 0) + (byCategory.game ?? 0);
+  return {
+    handle: user.handle,
+    range,
+    from,
+    to: now,
+    totalMs: screen || (byCategory.music ?? 0),
+    byCategory,
+    apps,
+    sessions: recent!.rows.map((row) => toActivity(row, row.ended == null ? null : Number(row.ended))),
+  };
+}

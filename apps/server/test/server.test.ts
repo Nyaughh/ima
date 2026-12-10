@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { HistoryResponse, NowResponse } from "@ima/core";
+import { openDb } from "../src/db.ts";
+import { createHandler } from "../src/handler.ts";
+import { rangeStart } from "../src/store.ts";
+
+const KEY = "k".repeat(48);
+const OTHER_KEY = "o".repeat(48);
+const T0 = Date.UTC(2026, 11, 11, 12, 0, 0);
+
+function server(signup = { open: true } as { open?: boolean; inviteCode?: string }) {
+  const file = join(mkdtempSync(join(tmpdir(), "ima-test-")), "ima.db").replace(/\\/g, "/");
+  const clock = { now: T0 };
+  const handle = createHandler({ db: openDb(`file:${file}`), signup, now: () => clock.now });
+  const call = async (method: string, path: string, body?: unknown, key?: string) => {
+    const res = await handle(
+      new Request(`http://ima.test${path}`, {
+        method,
+        headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      }),
+    );
+    const type = res.headers.get("content-type") ?? "";
+    return { status: res.status, headers: res.headers, body: type.includes("json") ? await res.json() : await res.text() };
+  };
+  const register = (handleName = "aarin", key = KEY, extra = {}) => call("POST", "/v1/register", { handle: handleName, key, device: { name: "pc", platform: "windows" }, ...extra });
+  const sync = (sessions: unknown[], open: string[], extra = {}, key = KEY) => call("POST", "/v1/sync", { v: 1, now: clock.now, sessions, open, ...extra }, key);
+  return { call, register, sync, clock };
+}
+
+const song = (over = {}) => ({ id: "song-0001", category: "music", app: "spotify.exe", name: "Spotify", title: "Plastic Love", detail: "Mariya Takeuchi", start: T0, ...over });
+const editor = (over = {}) => ({ id: "app-00001", category: "app", app: "code.exe", name: "Visual Studio Code", start: T0, ...over });
+
+test("a registered device's open session shows as live, and ends when it says so", async () => {
+  const s = server();
+  assert.equal((await s.register()).status, 200);
+  assert.deepEqual((await s.sync([song()], ["song-0001"])).body, { ok: true, accepted: 1, dropped: 0 });
+
+  let now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.online, true);
+  assert.equal(now.activities[0]!.title, "Plastic Love");
+  assert.equal(now.activities[0]!.end, null);
+
+  s.clock.now += 60_000;
+  await s.sync([song({ end: s.clock.now })], []);
+  now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.online, false);
+  assert.equal(now.lastSeen, s.clock.now);
+});
+
+test("resending the same sync changes nothing", async () => {
+  const s = server();
+  await s.register();
+  await s.sync([song(), editor()], ["song-0001", "app-00001"]);
+  await s.sync([song(), editor()], ["song-0001", "app-00001"]);
+  const now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.activities.length, 2);
+});
+
+test("a device that stops checking in is no longer live", async () => {
+  const s = server();
+  await s.register();
+  await s.sync([song()], ["song-0001"]);
+  s.clock.now += 5 * 60_000;
+  const now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.online, false);
+  assert.equal(now.activities.length, 0);
+});
+
+test("a session missing from the open list is closed at the last check-in", async () => {
+  const s = server();
+  await s.register();
+  await s.sync([song()], ["song-0001"]);
+  s.clock.now += 30_000;
+  await s.sync([], ["song-0001"]); // heartbeat
+  s.clock.now += 10 * 60_000;
+  await s.sync([], []); // the "ended" message was lost; this one heals it
+  const history = (await s.call("GET", "/u/aarin/history.json", undefined, KEY)).body as HistoryResponse;
+  assert.equal(history.sessions[0]!.end, T0 + 30_000);
+  assert.equal(history.byCategory.music, 30_000);
+});
+
+test("history is private unless shared, and totals are per app", async () => {
+  const s = server();
+  await s.register();
+  await s.sync([editor({ end: T0 + 20 * 60_000 }), editor({ id: "app-00002", start: T0 + 30 * 60_000, end: T0 + 40 * 60_000 }), song({ end: T0 + 3 * 60_000 })], [], { now: T0 + 40 * 60_000 });
+  s.clock.now = T0 + 40 * 60_000;
+
+  assert.equal((await s.call("GET", "/u/aarin/history.json")).status, 403);
+  assert.match((await s.call("GET", "/u/aarin/card.svg?layout=today")).body as string, /not shared/);
+
+  const mine = (await s.call("GET", "/u/aarin/history.json", undefined, KEY)).body as HistoryResponse;
+  assert.deepEqual(mine.apps[0], { category: "app", app: "code.exe", name: "Visual Studio Code", ms: 30 * 60_000, sessions: 2 });
+  assert.equal(mine.totalMs, 30 * 60_000);
+  assert.equal(mine.byCategory.music, 3 * 60_000);
+
+  await s.sync([], [], { settings: { public_history: true } });
+  assert.equal((await s.call("GET", "/u/aarin/history.json?range=week")).status, 200);
+  assert.match((await s.call("GET", "/u/aarin/card.svg?layout=today")).body as string, /Visual Studio Code/);
+});
+
+test("only the part of a session inside the range is counted", async () => {
+  const s = server();
+  await s.register();
+  const midnight = rangeStart("today", 0, T0);
+  await s.sync([editor({ start: midnight - 60 * 60_000, end: midnight + 15 * 60_000 })], []);
+  const today = (await s.call("GET", "/u/aarin/history.json", undefined, KEY)).body as HistoryResponse;
+  assert.equal(today.apps[0]!.ms, 15 * 60_000);
+  const week = (await s.call("GET", "/u/aarin/history.json?range=week", undefined, KEY)).body as HistoryResponse;
+  assert.equal(week.apps[0]!.ms, 75 * 60_000);
+});
+
+test("today starts at the person's midnight", () => {
+  // 12:00 UTC is 17:30 at +05:30, so the local day began at 18:30 UTC the day before.
+  assert.equal(rangeStart("today", 330, T0), Date.UTC(2026, 11, 10, 18, 30));
+  assert.equal(rangeStart("week", 0, T0), Date.UTC(2026, 11, 5));
+});
+
+test("a device with a wrong clock still lands at the right time", async () => {
+  const s = server();
+  await s.register();
+  const wrong = T0 - 3 * 3_600_000; // device clock is three hours slow
+  await s.sync([song({ start: wrong - 60_000 })], ["song-0001"], { now: wrong });
+  const now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.activities[0]!.start, T0 - 60_000);
+});
+
+test("sync needs a registered key, and bad sessions are dropped", async () => {
+  const s = server();
+  await s.register();
+  assert.equal((await s.sync([song()], [], {}, OTHER_KEY)).status, 401);
+  const res = await s.sync([song({ category: "secrets" }), song({ id: "x" }), song({ id: "song-0002", name: "" }), editor()], []);
+  assert.deepEqual(res.body, { ok: true, accepted: 1, dropped: 3 });
+});
+
+test("handles: taken, closed sign-ups, invite codes, adding a device", async () => {
+  const open = server();
+  await open.register();
+  assert.equal((await open.register()).status, 200); // same key again is fine
+  assert.equal((await open.register("aarin", OTHER_KEY)).status, 409);
+  assert.equal((await open.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: { name: "phone", platform: "android" } }, KEY)).status, 200);
+  assert.equal((await open.register("No Spaces")).status, 400);
+
+  const closed = server({});
+  assert.equal((await closed.register()).status, 403);
+
+  const invite = server({ inviteCode: "letmein" });
+  assert.equal((await invite.register()).status, 403);
+  assert.equal((await invite.register("aarin", KEY, { invite: "nope" })).status, 403);
+  assert.equal((await invite.register("aarin", KEY, { invite: "letmein" })).status, 200);
+});
+
+test("cards render the live activity in each layout and theme", async () => {
+  const s = server();
+  await s.register();
+  await s.sync([song(), editor({ title: "handler.ts" })], ["song-0001", "app-00001"]);
+
+  const card = await s.call("GET", "/u/aarin/card.svg?theme=cute");
+  assert.equal(card.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+  assert.match(card.body as string, /^<svg /);
+  assert.match(card.body as string, /Plastic Love/);
+  assert.match(card.body as string, /Mariya Takeuchi · Spotify/);
+  assert.match(card.body as string, /#e2588c/); // the cute theme's title colour
+
+  const compact = (await s.call("GET", "/u/aarin/card.svg?layout=compact&hide=music&accent=ff0000")).body as string;
+  assert.match(compact, /Using/);
+  assert.match(compact, /Visual Studio Code/);
+  assert.doesNotMatch(compact, /Plastic Love/);
+  assert.match(compact, /#ff0000/);
+
+  assert.match((await s.call("GET", "/u/nobody/card.svg")).body as string, /no one here/);
+});
+
+test("text from a tracker cannot break out of the card or the page", async () => {
+  const s = server();
+  await s.register();
+  await s.sync([song({ title: `</text><script>alert(1)</script>`, detail: `"&<>` })], ["song-0001"]);
+  const card = (await s.call("GET", "/u/aarin/card.svg")).body as string;
+  assert.doesNotMatch(card, /<script/);
+  const page = (await s.call("GET", `/u/aarin/widget?theme=${encodeURIComponent(`"><script>alert(1)</script>`)}`)).body as string;
+  assert.doesNotMatch(page, /<script>alert/);
+});

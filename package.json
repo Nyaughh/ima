@@ -1,0 +1,25 @@
+{
+  "name": "ima",
+  "version": "0.1.0",
+  "description": "Shows what you are doing right now, and keeps the history",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @ima/widget build && pnpm --filter @ima/server dev",
+    "build": "pnpm build:web && pnpm build:desktop",
+    "build:web": "pnpm --filter @ima/widget build",
+    "build:desktop": "cargo build --release -p ima-desktop",
+    "test": "pnpm test:web && cargo test",
+    "test:web": "node --test \"packages/*/test/*.test.ts\" \"apps/server/test/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

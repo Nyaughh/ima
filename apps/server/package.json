@@ -1,0 +1,15 @@
+{
+  "name": "@ima/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch dev.ts"
+  },
+  "dependencies": {
+    "@ima/card": "workspace:*",
+    "@ima/core": "workspace:*",
+    "@ima/themes": "workspace:*",
+    "@libsql/client": "^0.15.0"
+  }
+}
