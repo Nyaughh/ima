@@ -1,0 +1,24 @@
+// A stand-in for a music player, for testing the tracker on an emulator that
+// has none. It plays nothing: it only tells Android it is playing a track.
+//
+//   ../../android/gradlew -p . assembleDebug
+//   adb install -r build/outputs/apk/debug/media-probe-debug.apk
+//   adb shell am start -n dev.lh3k.ima.probe/.Player
+//   adb shell am broadcast -n dev.lh3k.ima.probe/.Control --es title "Plastic Love" --es artist "Mariya Takeuchi"
+//   adb shell am broadcast -n dev.lh3k.ima.probe/.Control --ez stop true
+
+plugins {
+  id 'com.android.application' version '9.2.1'
+}
+
+android {
+  namespace 'dev.lh3k.ima.probe'
+  compileSdk 36
+  defaultConfig {
+    applicationId 'dev.lh3k.ima.probe'
+    minSdk 24
+    targetSdk 36
+    versionCode 1
+    versionName '1'
+  }
+}

@@ -6,7 +6,7 @@
 | --- | --- |
 | Name | ima |
 | Backend and hosting | One web-standard handler on Vercel; SQLite everywhere (a file locally, Turso when hosted) |
-| Mobile | Expo (React Native) with a native Kotlin tracking module |
+| Mobile | Expo (React Native) with a native Kotlin tracking module; package id `dev.lh3k.ima` |
 | Accounts in the first version | None. A handle, plus a key each device makes for itself. Sign-ups gated by an invite code |
 
 ## Stack
@@ -56,7 +56,7 @@ A session is one stretch of one thing: an app in front, a game, a track. Its id 
 - **Cadence**: changes are batched for 1.5 s; a heartbeat goes out every 30 s only while something is live; failures back off from 5 s to 5 min and the queue is kept on disk.
 - **Noise**: anything shorter than 5 s is never recorded, and a glance at another window does not split a session.
 
-`POST /v1/register` claims a handle (`{handle, key, device, invite?}`). Adding a device to an existing handle needs one of that handle's keys as the Bearer token. The server stores only a SHA-256 of each key.
+`POST /v1/register` claims a handle (`{handle, key, device, invite?, pair?}`). Adding a device to a handle that exists takes a pairing code: a device already on the handle asks `POST /v1/pair` for one (eight characters, valid ten minutes, works once) and the new device sends it as `pair`. The server stores only a SHA-256 of each key and of each code.
 
 ## Privacy rule
 
@@ -71,9 +71,25 @@ A category that is off, an excluded app, or a paused tracker produces nothing.
 
 1. Done: monorepo, shared packages, backend, card, widget, Windows tracker, measured.
 2. Deploy: Vercel project, Turso through the Vercel Marketplace, `IMA_INVITE_CODE` set in Vercel, a subdomain. Needs: a function entry that exports the handler, a rewrite of every path except `/embed.js` to it, and the widget built into `apps/server/public`.
-3. Android: Expo app; Kotlin module with `UsageStatsManager` (usage access) for the front app and a `NotificationListenerService` (notification access) for media sessions. Same `Signal -> Engine` shape, ported or shared through a small Rust library.
+3. Done: pairing a second device with a code; the Android tracker (see below).
 4. iOS: see below.
-5. macOS and Linux trackers; album art; a setup window instead of the `setup` command; pairing a second device with a code instead of a key.
+5. macOS and Linux trackers; album art; a setup window on the desktop instead of the `setup` command.
+
+## The Android tracker
+
+`apps/mobile` is an Expo app whose one screen is the settings. The tracker is a Kotlin module inside it (`modules/ima-tracker`) and does not need the screen, or JavaScript, to be running.
+
+- **The engine is ported, not shared.** `core/Engine.kt` and `core/Sync.kt` follow `crates/ima-core` line for line and carry the same tests. Linking the Rust crate through JNI would have meant a cross-compiling toolchain and a native library per CPU for about 400 lines of logic.
+- **Music** comes from the system's media sessions, by callback. Android only shows them to an app that holds notification access, so the app has a notification listener that overrides nothing and reads no notification.
+- **The app in front** has no callback on Android short of an accessibility service. The tracker reads the usage events every 15 seconds, and only while the screen is on and unlocked. Each event carries its own time, so a session starts when the app was opened, not when it was noticed. Needs "Usage access", which the person grants in Settings.
+- **Games** are the apps that declare themselves games to Android. The `games` and `not_games` lists in the settings correct that either way.
+- **It runs only while there is something to do.** Paused, signed out, or with every category off, the service is stopped. Otherwise it is a foreground service with a quiet notification that says what is being shared and has a Pause button.
+- **It has its own process** (`:tracker`). Android would otherwise keep the whole React Native app in memory for as long as the service runs: the tracker process is 12 MB, the process with React Native in it 58 MB (release build). A config plugin (`plugins/tracker-process.js`) makes the application class return early in that process so React Native is never loaded there. The two processes share three files and nothing else: `config.json` (the settings, the same shape as the desktop's), `key`, and `state.json` (what is live, written by the tracker when it changes). The screen tells the tracker to read the settings again by starting the service; the tracker tells the screen by a broadcast that stays inside the app.
+- **Access is watched, not polled.** Usage access arriving or leaving is an app-ops callback; notification access is the listener connecting or disconnecting. Either way the tracker rewires itself at once, without the app being opened, and what it can no longer see ends.
+- **The key** is made on the phone and kept encrypted by a key in the Android Keystore. The app is left out of device backups.
+- **Not tracked:** this app itself, the home screen, and system surfaces without a launcher icon. There are no window titles on Android.
+
+Where Android limits it: what is in front is noticed up to 15 seconds late (its start time is still right); while the phone sleeps with nothing playing, nothing runs and nothing is sent; and some phone makers stop background apps aggressively, in which case the person has to exempt the app from battery optimisation by hand.
 
 ## What iOS can and cannot do
 

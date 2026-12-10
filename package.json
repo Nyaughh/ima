@@ -15,7 +15,8 @@
     "build:desktop": "cargo build --release -p ima-desktop",
     "test": "pnpm test:web && cargo test",
     "test:web": "node --test \"packages/*/test/*.test.ts\" \"apps/server/test/*.test.ts\"",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "typecheck:mobile": "pnpm --filter @ima/mobile typecheck"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

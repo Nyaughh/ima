@@ -1,5 +1,9 @@
 packages:
   - "packages/*"
   - "apps/server"
+  - "apps/mobile"
 onlyBuiltDependencies:
   - esbuild
+# Flat node_modules. The Android native build runs out of path length on
+# Windows with pnpm's nested layout.
+nodeLinker: hoisted

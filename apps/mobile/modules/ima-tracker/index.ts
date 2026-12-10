@@ -1,0 +1,73 @@
+import { NativeModule, requireNativeModule } from 'expo';
+import type { Activity } from '@ima/core';
+
+/** The settings, in the same shape as the desktop tracker's config.json. */
+export type Config = {
+  server: string;
+  handle: string;
+  paused: boolean;
+  categories: { music: boolean; apps: boolean; games: boolean };
+  window_titles: boolean;
+  exclude: string[];
+  games: string[];
+  not_games: string[];
+  idle_minutes: number;
+  public_history: boolean;
+};
+
+export type TrackerState = {
+  config: Config;
+  /** Connected to a handle, with a key on this device. */
+  registered: boolean;
+  /** The tracker service is alive. It is not while paused or with every category off. */
+  running: boolean;
+  /** 0 fine, 1 the server cannot be reached, 2 not connected. */
+  link: 0 | 1 | 2;
+  live: Activity[];
+  access: { usage: boolean; media: boolean; notifications: boolean };
+  device: string;
+};
+
+export type InstalledApp = { id: string; name: string };
+
+declare class ImaTrackerModule extends NativeModule<{ onChange: () => void }> {
+  getState(): string;
+  setConfig(json: string): void;
+  connect(server: string, handle: string, device: string, code: string): Promise<void>;
+  pairingCode(): Promise<string>;
+  disconnect(): void;
+  apps(): Promise<string>;
+  openSettings(which: 'usage' | 'media' | 'app'): void;
+}
+
+const native = requireNativeModule<ImaTrackerModule>('ImaTracker');
+
+/** The reason alone, without the wrapping the bridge puts around a rejection. */
+async function plain<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : '';
+    throw new Error(message.split('Caused by: ').pop()?.trim() || 'It did not work');
+  }
+}
+
+export const tracker = {
+  state(): TrackerState {
+    const s = JSON.parse(native.getState());
+    // The device leaves out what a session does not have; the shared type has it as null.
+    s.live = s.live.map((a: Activity) => ({ ...a, title: a.title ?? null, detail: a.detail ?? null }));
+    return s;
+  },
+  setConfig: (config: Config) => native.setConfig(JSON.stringify(config)),
+  connect: (server: string, handle: string, device: string, code: string) => plain(native.connect(server, handle, device, code)),
+  pairingCode: () => plain(native.pairingCode()),
+  disconnect: () => native.disconnect(),
+  apps: async (): Promise<InstalledApp[]> => JSON.parse(await native.apps()),
+  openSettings: (which: 'usage' | 'media' | 'app') => native.openSettings(which),
+  /** Calls back whenever the state may have changed. Returns how to stop. */
+  onChange(listener: () => void): () => void {
+    const subscription = native.addListener('onChange', listener);
+    return () => subscription.remove();
+  },
+};
