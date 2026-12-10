@@ -40,7 +40,7 @@ target\release\ima.exe
 
 `setup` claims the handle and stores a key the device made for itself in Windows Credential Manager. Running `ima.exe` with no arguments puts the tracker in the tray.
 
-Other commands: `pnpm test` (TypeScript and Rust tests), `pnpm typecheck`, `pnpm build` (widget and tracker).
+Other commands: `pnpm test` (TypeScript and Rust tests), `pnpm typecheck`, `pnpm build` (widget and tracker). `apps/desktop/dev/tray-menu.ps1` opens the running tracker's tray menu and prints what it shows, for checking the switches without clicking.
 
 ## The switches
 
