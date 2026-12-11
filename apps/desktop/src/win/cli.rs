@@ -1,5 +1,5 @@
-//! `ima setup`: the one thing that needs typing. It claims a handle on a
-//! server and stores the key this device made for itself.
+//! `ima setup`: what the first-run window does, from a terminal. For people
+//! who script their machines or run their own server; nobody has to use it.
 
 use ima_core::{
     id,

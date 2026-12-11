@@ -16,6 +16,7 @@ serde_json.workspace = true
 # Plain Win32 for the tray, hooks and settings; WinRT only for the media session.
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Security_Credentials",
@@ -29,8 +30,15 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Threading",
   "Win32_System_Time",
   "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 windows = { version = "0.58", features = ["Foundation", "Foundation_Collections", "Media_Control"] }
+
+[build-dependencies]
+# Writes the app manifest into the exe: sharp on any screen scale, and the
+# current look for its controls.
+embed-manifest = "1.4"

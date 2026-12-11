@@ -25,7 +25,7 @@ use std::{
 use ima_core::{
     config::toggle,
     games,
-    sync::{pairing_code, Http, Msg, Worker, LINK_NOT_REGISTERED, LINK_OFFLINE},
+    sync::{pairing_code, sentence, Http, Msg, Worker, LINK_NOT_REGISTERED, LINK_OFFLINE},
     Category, Config, Engine, Foreground, Media, Session, Signal,
 };
 use windows_sys::Win32::{
@@ -42,15 +42,16 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, GetMessageW, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, HICON,
+            CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, FindWindowW, GetMessageW, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, HICON,
             MB_OK, MB_SETFOREGROUND, MSG, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
         },
     },
 };
 
 use super::{
-    autostart, foreground, icon, media,
+    autostart, foreground, icon, install, media,
     paths::Paths,
+    setup,
     tray::{self, Menu},
     update,
     util::{init_log, log, now_ms, utc_offset_minutes, wide},
@@ -60,6 +61,10 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_MEDIA: u32 = WM_APP + 2;
 const WM_CONFIG: u32 = WM_APP + 3;
 const WM_UPDATED: u32 = WM_APP + 4;
+/// "Show yourself": from the menu, from the first run, and from a second copy
+/// of ima that someone opened while this one was running.
+const WM_SHOW: u32 = WM_APP + 5;
+const WM_SETUP_DONE: u32 = WM_APP + 6;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -233,7 +238,9 @@ impl App {
     /// not listened to at all.
     fn wire(&mut self) {
         unsafe {
-            let want_focus = self.cfg.wants_foreground();
+            // Before a name is picked nothing is listened to, so nothing from
+            // before the person chose what to share can ever be sent.
+            let want_focus = self.cfg.is_set_up() && self.cfg.wants_foreground();
             if want_focus && self.focus_hook.is_null() {
                 self.focus_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
                 self.on_focus(foreground::current());
@@ -247,7 +254,7 @@ impl App {
             }
             self.watch_title();
         }
-        let want_media = self.cfg.wants_media();
+        let want_media = self.cfg.is_set_up() && self.cfg.wants_media();
         if want_media != self.media_on {
             self.media_on = want_media;
             let _ = self.media.send(if want_media { media::Cmd::Start } else { media::Cmd::Stop });
@@ -256,6 +263,40 @@ impl App {
 
     fn key(&self) -> Option<String> {
         self.paths.keys().load(&self.cfg.server, &self.cfg.handle)
+    }
+
+    /// No name yet, no key for it, or a key the server no longer knows.
+    fn needs_setup(&self) -> bool {
+        !self.cfg.is_set_up() || self.key().is_none() || self.link.load(Ordering::Relaxed) == LINK_NOT_REGISTERED
+    }
+
+    fn setup_start(&self) -> setup::Start {
+        setup::Start {
+            server: if self.cfg.server.is_empty() { super::cli::DEFAULT_SERVER.to_string() } else { self.cfg.server.clone() },
+            handle: self.cfg.handle.clone(),
+            categories: self.cfg.categories,
+            public_history: self.cfg.public_history,
+            // On unless the person has been here before and turned it off.
+            autostart: !self.cfg.is_set_up() || autostart::is_on(),
+            device: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into()),
+            keys: self.paths.keys(),
+        }
+    }
+
+    /// The first-run window got a name: take on what was chosen there.
+    fn finish_setup(&mut self, done: setup::Outcome) {
+        let mut cfg = self.cfg.clone();
+        cfg.server = done.server;
+        cfg.handle = done.handle;
+        cfg.categories = done.categories;
+        cfg.public_history = done.public_history;
+        cfg.paused = false;
+        autostart::set(done.autostart, &install::settle(self.paths.is_portable()));
+        log(|| format!("set up as {}", cfg.handle));
+        self.apply(cfg, true);
+        // Said even when the name is the same as before: the key is new.
+        let _ = self.sync.send(Msg::Account { server: self.cfg.server.clone(), key: self.key() });
+        let _ = self.sync.send(Msg::Settings { public_history: self.cfg.public_history });
     }
 
     /// Takes on new settings, from the menu (`save`) or from the file.
@@ -355,7 +396,7 @@ impl App {
         let mut menu = Menu::new();
         menu.label(&match (cfg.is_set_up(), self.link.load(Ordering::Relaxed)) {
             (false, _) => "Not set up".to_string(),
-            (true, LINK_NOT_REGISTERED) => format!("{} · not registered", cfg.handle),
+            (true, LINK_NOT_REGISTERED) => format!("{} · needs setting up again", cfg.handle),
             (true, LINK_OFFLINE) => format!("{} · offline", cfg.handle),
             (true, _) => cfg.handle.clone(),
         });
@@ -393,11 +434,11 @@ impl App {
         menu.item(ID_AUTOSTART, "Start with Windows", autostart::is_on());
         menu.item(ID_UPDATE, "Update automatically", cfg.auto_update);
         menu.separator();
-        if cfg.is_set_up() {
-            menu.item(ID_PROFILE, "Open profile", false);
-            menu.item(ID_PAIR, "Add a device", false);
+        if self.needs_setup() {
+            menu.item(ID_HELP, if cfg.is_set_up() { "Set up again" } else { "Set up" }, false);
         } else {
-            menu.item(ID_HELP, "How to set up", false);
+            menu.item(ID_PROFILE, "Open my page", false);
+            menu.item(ID_PAIR, "Add a device", false);
         }
         menu.item(ID_SETTINGS, "Settings file", false);
         menu.item(ID_QUIT, "Quit", false);
@@ -437,10 +478,14 @@ impl App {
                     toggle(&mut cfg.exclude, &music.app);
                 }
             }
-            ID_AUTOSTART => return autostart::set(!autostart::is_on()),
+            ID_AUTOSTART => return autostart::set(!autostart::is_on(), &install::settle(self.paths.is_portable())),
             ID_PROFILE => return open(&format!("{}/u/{}", cfg.server.trim_end_matches('/'), cfg.handle)),
             ID_PAIR => return show_pairing_code(cfg.server, cfg.handle, self.key()),
-            ID_HELP => return open(concat!("https://ima.lh3k.dev", "/#install")),
+            ID_HELP => {
+                // Posted: the window is made once this borrow of the app is over.
+                unsafe { PostMessageW(self.hwnd, WM_SHOW, 0, 0) };
+                return;
+            }
             ID_SETTINGS => {
                 // Make sure there is a file to open.
                 if !self.paths.config.exists() {
@@ -491,9 +536,10 @@ impl App {
 /// request can take a moment and the message box waits for the person.
 fn show_pairing_code(server: String, handle: String, key: Option<String>) {
     let _ = std::thread::Builder::new().name("ima-pair".into()).spawn(move || {
-        let text = match key.ok_or_else(|| "This device is not set up yet.".to_string()).and_then(|key| pairing_code(&Http::new(), &server, &key)) {
-            Ok(code) => format!("{code}\n\nOn the new device, enter this code within 10 minutes.\n\nServer: {server}\nHandle: {handle}"),
-            Err(why) => format!("Could not get a code: {why}"),
+        let _ = &server;
+        let text = match key.ok_or_else(|| "this computer is not set up yet".to_string()).and_then(|key| pairing_code(&Http::new(), &server, &key)) {
+            Ok(code) => format!("{code}\n\nOn your other device, open ima and choose \"I already use ima on another device\". Enter your name, {handle}, and this code.\n\nThe code works once, for 10 minutes."),
+            Err(why) => sentence(&why),
         };
         unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("ima · add a device").as_ptr(), MB_OK | MB_SETFOREGROUND) };
     });
@@ -570,6 +616,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(App::on_media);
             0
         }
+        WM_SHOW => {
+            match with_app(|app| app.needs_setup().then(|| app.setup_start())) {
+                Some(Some(start)) => setup::open_window(hwnd, WM_SETUP_DONE, start),
+                Some(None) => tray::notify(hwnd, "ima is running", "Its icon is next to the clock. Right-click it to pause or to change what is shared."),
+                None => {}
+            }
+            0
+        }
+        WM_SETUP_DONE => {
+            let done = *Box::from_raw(lparam as *mut setup::Outcome);
+            with_app(|app| app.finish_setup(done));
+            0
+        }
         WM_UPDATED => {
             // Closing ends every session and sends it; the new version starts
             // once the message loop is over.
@@ -609,6 +668,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DESTROY => {
+            setup::close();
             with_app(App::shutdown);
             PostQuitMessage(0);
             0
@@ -629,6 +689,11 @@ pub fn run(paths: Paths) {
         // One tracker per person: a second copy would double every session.
         let only_one = CreateMutexW(null(), 0, wide("Local\\ima-tracker").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Opened twice: the copy that is running shows itself instead.
+            let running = FindWindowW(wide("ima-tracker").as_ptr(), null());
+            if !running.is_null() {
+                PostMessageW(running, WM_SHOW, 0, 0);
+            }
             return;
         }
         init_log(&paths.state);
@@ -699,11 +764,18 @@ pub fn run(paths: Paths) {
         watch_settings(hwnd, &app.paths);
         app.wire();
         app.show_status();
+        // A first run opens the window where a name is picked.
+        if app.needs_setup() {
+            PostMessageW(hwnd, WM_SHOW, 0, 0);
+        }
         APP.with(|cell| *cell.borrow_mut() = Some(app));
 
         // The whole tracker: sleep until Windows has something for us.
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if setup::handles(&msg) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

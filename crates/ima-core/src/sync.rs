@@ -92,26 +92,62 @@ fn error_text(body: &str, status: u16) -> String {
         .unwrap_or_else(|| format!("the server answered {status}"))
 }
 
+/// What a person is told when the request never arrived, and when the server
+/// could not deal with it. Neither is something they did wrong.
+pub const OFFLINE: &str = "could not reach ima; check your internet connection and try again";
+pub const TROUBLE: &str = "ima is having trouble right now; try again in a few minutes";
+
+/// A reason from the server or from above, as sentences to show a person.
+pub fn sentence(reason: &str) -> String {
+    let mut out = String::with_capacity(reason.len() + 2);
+    for part in reason.split("; ").filter(|p| !p.is_empty()) {
+        if !out.is_empty() {
+            out.push_str(". ");
+        }
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    if !out.ends_with(['.', '?', '!']) {
+        out.push('.');
+    }
+    out
+}
+
+/// Sends one request whose failure a person will read.
+fn ask(transport: &dyn Transport, url: &str, bearer: Option<&str>, body: &str) -> Result<String, String> {
+    let (status, text) = transport.post(url, bearer, body).map_err(|_| OFFLINE.to_string())?;
+    match status {
+        200 => Ok(text),
+        500.. => Err(TROUBLE.to_string()),
+        _ => Err(error_text(&text, status)),
+    }
+}
+
+pub struct Registered {
+    /// The handle is new, not one this device joined.
+    pub created: bool,
+    /// The handle's sharing choice, for a device that joins it.
+    pub public_history: bool,
+}
+
 /// Claims a handle, or adds this device to one, with a key made on the device.
 /// `invite` is for a new handle on a server that asks for one; `pair` is a
 /// code from a device already on the handle.
-pub fn register(transport: &dyn Transport, server: &str, handle: &str, key: &str, device: &str, platform: &str, invite: Option<&str>, pair: Option<&str>) -> Result<(), String> {
+pub fn register(transport: &dyn Transport, server: &str, handle: &str, key: &str, device: &str, platform: &str, invite: Option<&str>, pair: Option<&str>) -> Result<Registered, String> {
     let body = json!({ "handle": handle, "key": key, "device": { "name": device, "platform": platform }, "invite": invite, "pair": pair });
-    let (status, text) = transport.post(&format!("{}/v1/register", server.trim_end_matches('/')), None, &body.to_string())?;
-    if status == 200 {
-        Ok(())
-    } else {
-        Err(error_text(&text, status))
-    }
+    let text = ask(transport, &format!("{}/v1/register", server.trim_end_matches('/')), None, &body.to_string())?;
+    let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let flag = |name: &str| reply.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    Ok(Registered { created: flag("created"), public_history: flag("publicHistory") })
 }
 
 /// Asks the server for a short-lived code that lets one more device join
 /// this device's handle.
 pub fn pairing_code(transport: &dyn Transport, server: &str, key: &str) -> Result<String, String> {
-    let (status, text) = transport.post(&format!("{}/v1/pair", server.trim_end_matches('/')), Some(key), "{}")?;
-    if status != 200 {
-        return Err(error_text(&text, status));
-    }
+    let text = ask(transport, &format!("{}/v1/pair", server.trim_end_matches('/')), Some(key), "{}")?;
     serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_string)).ok_or_else(|| "the server sent no code".to_string())
 }
 

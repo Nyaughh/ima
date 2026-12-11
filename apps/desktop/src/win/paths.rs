@@ -22,6 +22,11 @@ impl Paths {
         Self { config: dir("APPDATA").join("config.json"), state: dir("LOCALAPPDATA"), portable: false }
     }
 
+    /// Everything in one folder, chosen with IMA_HOME.
+    pub fn is_portable(&self) -> bool {
+        self.portable
+    }
+
     pub fn keys(&self) -> KeyStore {
         if self.portable {
             KeyStore::File(self.state.join("device-keys.json"))

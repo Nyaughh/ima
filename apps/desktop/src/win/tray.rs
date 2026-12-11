@@ -6,7 +6,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     UI::{
-        Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW},
+        Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW},
         WindowsAndMessaging::{
             AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY,
             TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
@@ -40,6 +40,23 @@ pub fn update(hwnd: HWND, message: u32, icon: HICON, tip: &str) {
 
 pub fn remove(hwnd: HWND) {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &data(hwnd, 0, null_mut(), "")) };
+}
+
+/// A short notice next to the tray icon, for the rare thing worth saying.
+pub fn notify(hwnd: HWND, title: &str, text: &str) {
+    let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    d.hWnd = hwnd;
+    d.uID = 1;
+    d.uFlags = NIF_INFO;
+    d.dwInfoFlags = NIIF_INFO;
+    for (slot, unit) in d.szInfoTitle.iter_mut().zip(title.encode_utf16().take(63)) {
+        *slot = unit;
+    }
+    for (slot, unit) in d.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+        *slot = unit;
+    }
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
 }
 
 pub struct Menu(HMENU);
