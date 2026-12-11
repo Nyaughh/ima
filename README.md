@@ -244,11 +244,10 @@ Point the apps at your server: on Android, "Use another server" on the first scr
 
 ## Not done yet
 
-- **The public instance's database.** ima.lh3k.dev serves the home page, the downloads and the example card, but claiming a handle there answers 503 until a Postgres database is connected to its Vercel project. Adding one from the Marketplace takes accepting the provider's terms in Vercel, which is the account owner's to do.
 - **Updates on Android 12 and newer.** Both updaters were checked against the real 0.1.0 release: a 0.0.9 Windows tracker replaced itself and restarted, and a 0.0.9 Android app on an Android 11 emulator downloaded 0.1.0 and installed it after the two prompts Android 11 shows. Installing without a prompt needs Android 12, which has not been run.
 - **Android, past the emulator.** Checked on an Android 11 emulator only. Not yet run on Android 12 or newer (which is stricter about starting a service in the background) or on a real phone, and no game was installed to see one detected. There is no store listing.
 - **A Windows certificate.** `ima.exe` is not signed for SmartScreen, so Windows warns the first time it runs. Updates are checked with the project's own key, which SmartScreen knows nothing about.
-- **The first run, on the public instance.** Picking a name was run from start to finish on Windows and on an Android 11 emulator against a local server. Against ima.lh3k.dev both apps were only seen to say "ima is having trouble right now", because that server has no database yet.
+- **The first run, past the emulator.** Picking a name, the access screens and adding a second device were run on Windows 11 and on an Android 11 emulator, against a local server and against ima.lh3k.dev. Android 13 and newer, which asks for notifications as a separate permission, has not been run.
 - **An installer on Windows.** There is no Start menu entry and no uninstaller: ima is one file that copies itself to `%LOCALAPPDATA%\Programs\ima` when start with Windows is on. To remove it, turn off Start with Windows in its menu, choose Quit, and delete that folder.
 - **Choosing another server in the Windows window.** It is a line in `config.json` or the command line.
 - **iOS.** Not started: it cannot be built or run from the Windows machine this was written on, and nothing here is shipped unrun. iOS cannot read other apps' usage in the background; see `docs/PLAN.md` for what an iOS app can do.
