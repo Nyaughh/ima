@@ -12,6 +12,7 @@ import {
   Switch,
   Text,
   TextInput,
+  Alert,
   useColorScheme,
   View,
 } from 'react-native';
@@ -56,6 +57,16 @@ export default function App() {
   const s = useMemo(() => styles(c), [c]);
   const state = useTracker();
   const [picking, setPicking] = useState(false);
+  // Set when the server says this phone's name is gone (deleted from another device).
+  const [gone, setGone] = useState(false);
+  const registered = state.registered;
+  useEffect(() => {
+    if (!registered) return;
+    const look = () => tracker.check().then((ok) => !ok && setGone(true), () => {});
+    look();
+    const sub = AppState.addEventListener('change', (now) => now === 'active' && look());
+    return () => sub.remove();
+  }, [registered]);
   // Set when a name is picked here, so the first-run steps follow; `created` is false when the phone joined a name.
   const [firstRun, setFirstRun] = useState<{ created: boolean } | null>(null);
 
@@ -72,7 +83,7 @@ export default function App() {
     <View style={s.screen}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       {!state.registered ? (
-        <Welcome s={s} c={c} state={state} onConnected={(created) => setFirstRun({ created })} />
+        <Welcome s={s} c={c} state={state} gone={gone} onConnected={(created) => (setGone(false), setFirstRun({ created }))} />
       ) : firstRun ? (
         <FirstRun s={s} c={c} state={state} created={firstRun.created} onDone={() => setFirstRun(null)} />
       ) : picking ? (
@@ -89,7 +100,7 @@ type Shared = { s: Styles; c: Palette };
 const shown = (address: string) => address.replace(/^https?:\/\//, '');
 
 /** The first screen: pick a name, or add this phone to one. */
-function Welcome({ s, c, state, onConnected }: Shared & { state: TrackerState; onConnected: (created: boolean) => void }) {
+function Welcome({ s, c, state, gone, onConnected }: Shared & { state: TrackerState; gone: boolean; onConnected: (created: boolean) => void }) {
   const [joining, setJoining] = useState(false);
   const [other, setOther] = useState(false);
   const [server, setServer] = useState(PUBLIC_SERVER);
@@ -124,6 +135,7 @@ function Welcome({ s, c, state, onConnected }: Shared & { state: TrackerState; o
     <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
       <Text style={s.title}>ima</Text>
       <Text style={s.body}>{joining ? 'Add this phone to a name you already have.' : 'Show what you are doing right now.'}</Text>
+      {gone ? <Text style={s.hint}>This phone's name was deleted, or the phone was removed from it. Pick a name to start again.</Text> : null}
 
       <Text style={s.heading}>{joining ? 'Your name' : 'Pick a name'}</Text>
       <View style={s.group}>
@@ -309,6 +321,27 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
     }
   };
 
+  const askToForget = () =>
+    Alert.alert(
+      `Delete ${config.handle}?`,
+      'This deletes your name, your page and everything ima has kept for it, on every device. Your other devices stop sharing, and anyone may pick the name afterwards.\n\nThis cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setCodeProblem('');
+            try {
+              await tracker.forget();
+            } catch (e) {
+              setCodeProblem(e instanceof Error ? e.message : 'It did not work');
+            }
+          },
+        },
+      ],
+    );
+
   const toggles = { c, s };
   return (
     <ScrollView contentContainerStyle={s.page}>
@@ -362,6 +395,8 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
         <Row s={s} label="Add a device" value={code || 'Get a code'} onPress={pair} />
         <View style={s.line} />
         <Row s={s} label="Disconnect this device" onPress={() => tracker.disconnect()} />
+        <View style={s.line} />
+        <Row s={s} label="Delete my name" onPress={askToForget} />
       </View>
       {codeProblem ? <Text style={s.error}>{codeProblem}</Text> : null}
       {code ? <Text style={s.hint}>On your other device, open ima and choose "I already use ima on another device". Enter your name, {config.handle}, and the code. It works once, for 10 minutes.</Text> : null}

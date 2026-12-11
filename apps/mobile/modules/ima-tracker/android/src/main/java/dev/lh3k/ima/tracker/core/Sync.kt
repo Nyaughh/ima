@@ -105,6 +105,24 @@ fun pairingCode(transport: Transport, server: String, key: String): Result<Strin
   return if (code.isNullOrEmpty()) Result.failure(Exception("the server sent no code")) else Result.success(code)
 }
 
+/**
+ * Whether the server still knows this device's key: false once its name is
+ * deleted or the device removed, null when that could not be found out.
+ */
+fun stillRegistered(transport: Transport, server: String, key: String): Boolean? = try {
+  when (transport.post(url(server, "/v1/me"), key, "{}").status) {
+    200 -> true
+    401 -> false
+    else -> null
+  }
+} catch (e: Exception) {
+  null
+}
+
+/** Deletes this device's name on the server, with everything kept for it and every device on it. */
+fun forget(transport: Transport, server: String, key: String): Result<Unit> =
+  ask(transport, url(server, "/v1/forget"), key, "{}").map { }
+
 /** What is waiting to be sent, and what the device considers live. */
 class Outbox {
   private val pending = ArrayDeque<Session>()

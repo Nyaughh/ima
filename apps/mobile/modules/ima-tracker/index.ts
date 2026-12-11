@@ -40,6 +40,8 @@ declare class ImaTrackerModule extends NativeModule<{ onChange: () => void }> {
   pairingCode(): Promise<string>;
   update(): Promise<void>;
   disconnect(): void;
+  forget(): Promise<void>;
+  check(): Promise<boolean>;
   apps(): Promise<string>;
   openSettings(which: 'usage' | 'media' | 'app'): void;
 }
@@ -70,6 +72,10 @@ export const tracker = {
   /** Looks for a newer release and installs it; Android may ask to confirm. */
   update: () => plain(native.update()),
   disconnect: () => native.disconnect(),
+  /** Deletes the name on the server, with everything kept for it, and signs this phone out. */
+  forget: () => plain(native.forget()),
+  /** False, and the phone signed out, when its name no longer exists on the server. */
+  check: () => plain(native.check()),
   apps: async (): Promise<InstalledApp[]> => JSON.parse(await native.apps()),
   openSettings: (which: 'usage' | 'media' | 'app') => native.openSettings(which),
   /** Calls back whenever the state may have changed. Returns how to stop. */

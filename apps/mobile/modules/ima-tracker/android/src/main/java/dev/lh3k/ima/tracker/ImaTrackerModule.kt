@@ -11,6 +11,8 @@ import dev.lh3k.ima.tracker.core.Ids
 import dev.lh3k.ima.tracker.core.LINK_NOT_REGISTERED
 import dev.lh3k.ima.tracker.core.configFromJson
 import dev.lh3k.ima.tracker.core.pairingCode
+import dev.lh3k.ima.tracker.core.forget
+import dev.lh3k.ima.tracker.core.stillRegistered
 import dev.lh3k.ima.tracker.core.register
 import dev.lh3k.ima.tracker.core.sentence
 import dev.lh3k.ima.tracker.core.toJson
@@ -36,6 +38,12 @@ class ImaTrackerModule : Module() {
     }
   }
 
+  private fun signOut(store: Store) {
+    store.setKey(null)
+    store.save(store.config().copy(server = "", handle = "", publicHistory = false))
+    context.deleteFile("queue.json")
+    TrackerService.reload(context)
+  }
   override fun definition() = ModuleDefinition {
     Name("ImaTracker")
 
@@ -143,11 +151,29 @@ class ImaTrackerModule : Module() {
 
     // Forgets the key on this device. The handle and its history stay on the server.
     Function("disconnect") {
+      signOut(Store(context))
+    }
+
+    // Asks the server whether this phone's name still exists. When it does not
+    // (deleted from another device), signs the phone out and answers false.
+    AsyncFunction("check") {
       val store = Store(context)
-      store.setKey(null)
-      store.save(store.config().copy(server = "", handle = ""))
-      context.deleteFile("queue.json")
-      TrackerService.reload(context)
+      val key = store.key() ?: return@AsyncFunction true
+      if (stillRegistered(Http, store.config().server, key) == false) {
+        signOut(store)
+        false
+      } else {
+        true
+      }
+    }
+
+    // Deletes the name on the server, with everything kept for it, then signs
+    // this phone out. The other devices on the name find out on their next sync.
+    AsyncFunction("forget") {
+      val store = Store(context)
+      val key = store.key() ?: throw CodedException("ERR_NOT_CONNECTED", "This device is not connected", null)
+      forget(Http, store.config().server, key).getOrElse { throw CodedException("ERR_FORGET", sentence(it.message ?: "it did not work"), null) }
+      signOut(store)
     }
 
     // The apps with a launcher icon, for the list of apps to leave out.

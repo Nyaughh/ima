@@ -16,6 +16,8 @@ The program is not signed with a Windows certificate, so the first time Windows 
 
 **Android.** Download [ima.apk](https://github.com/Nyaughh/ima/releases/latest/download/ima.apk) on the phone and open it; Android asks once to allow installs from your browser. Pick a name, then allow what the app asks for. Each screen says what the access is for, and you can say not now.
 
+**Stopping.** Pause stops sharing at once. Delete my name (in the tray menu on Windows, at the bottom of the app on Android) deletes the name, its page and everything kept for it, on every device.
+
 **A second device.** On the device that already has ima, choose Add a device (in the menu of the icon next to the clock on Windows, on the main screen on Android). It shows a code. On the new device, open ima, choose "I already use ima on another device" and enter your name and the code.
 
 Both apps update themselves; see [Releases and updates](#releases-and-updates). To work on ima or run your own server, see [Run it](#run-it) and [Host your own](#host-your-own).
@@ -48,6 +50,10 @@ Both apps update themselves; see [Releases and updates](#releases-and-updates). 
 | Joining with a code | Its own choice, "I already use ima on another device", asking for the name and the code | A wrong name can then be said plainly instead of claiming a new one by accident |
 | A joining device and public totals | It takes on what the name already has | The choice belongs to the name, so a second device does not quietly change it |
 | Other servers on Android | Behind "Use another server", with the invite code box | The public server needs neither, so neither is on the first screen |
+| Deleting a name | One request from any device on the name deletes the name, its devices, its sessions and its codes; the name is free again at once | Leaving needs to be as easy as joining, and nothing should outlive it. Any device on the name can do it, as any device can add one |
+| A phone whose name was deleted elsewhere | It asks the server when the app is opened (`/v1/me`), and starts over from the first screen with a line saying why | A phone with nothing to share sends nothing, so it would otherwise never find out |
+| Network addresses for the sign-up limit | Kept a day, as an HMAC with a secret that is not in the database (`IMA_ADDRESS_SECRET`, or one made from the database's connection string) | A plain hash of an address can be reversed by trying all four billion of them; with the secret it cannot, from a copy of the data |
+| A test copy beside an installed one | A copy started with `IMA_HOME` counts as its own, so both run | Checking a change must not need the real install stopped, or reach into it |
 | When it fails | Three kinds of message: yours to fix ("that name is taken"), no connection, and "ima is having trouble" for anything the server got wrong | Nobody is shown a status code |
 | pnpm layout | Flat (`nodeLinker: hoisted`) | The Android native build runs out of path length on Windows with pnpm's nested folders |
 | Where updates come from | A `latest.json` on the newest GitHub release, read by the apps directly | No update server to run, and a tracker pointed at a self-hosted backend still gets updates |
@@ -235,6 +241,7 @@ Environment variables, set in the hosting provider and never in the repo:
 | `IMA_INVITE_CODE` | New handles must give this code (`ima setup --invite CODE`) |
 | `IMA_OPEN_SIGNUP=1` | Anyone may claim a handle; `pnpm dev` sets this for local use |
 | `IMA_MAX_HANDLES` | With open sign-ups, stop taking new handles at this many |
+| `IMA_ADDRESS_SECRET` | What network addresses are mixed with before they are kept for the sign-up limit. Made from `DATABASE_URL` if not set; set it to any long random text to keep it apart from the database password |
 | `IMA_SIGNUPS_PER_ADDRESS` | With open sign-ups, how many new handles one network address may claim in a day. 5 if not set |
 | `IMA_FEATURED_HANDLE` | Whose live card the home page shows, in place of the example card |
 
@@ -248,6 +255,7 @@ Point the apps at your server: on Android, "Use another server" on the first scr
 - **Android, past the emulator.** Checked on an Android 11 emulator only. Not yet run on Android 12 or newer (which is stricter about starting a service in the background) or on a real phone, and no game was installed to see one detected. There is no store listing.
 - **A Windows certificate.** `ima.exe` is not signed for SmartScreen, so Windows warns the first time it runs. Updates are checked with the project's own key, which SmartScreen knows nothing about.
 - **The first run, past the emulator.** Picking a name, the access screens and adding a second device were run on Windows 11 and on an Android 11 emulator, against a local server and against ima.lh3k.dev. Android 13 and newer, which asks for notifications as a separate permission, has not been run.
+- **Play Protect on Android.** In countries where Google runs "enhanced fraud protection" (India among them), Android can refuse to install `ima.apk` from a browser, because it asks for notification access, which ima needs to see the song playing. A Google Play listing would avoid it.
 - **An installer on Windows.** There is no Start menu entry and no uninstaller: ima is one file that copies itself to `%LOCALAPPDATA%\Programs\ima` when start with Windows is on. To remove it, turn off Start with Windows in its menu, choose Quit, and delete that folder.
 - **Choosing another server in the Windows window.** It is a line in `config.json` or the command line.
 - **iOS.** Not started: it cannot be built or run from the Windows machine this was written on, and nothing here is shipped unrun. iOS cannot read other apps' usage in the background; see `docs/PLAN.md` for what an iOS app can do.

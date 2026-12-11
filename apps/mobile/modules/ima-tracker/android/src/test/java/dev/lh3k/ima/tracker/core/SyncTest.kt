@@ -46,6 +46,10 @@ class SyncTest {
     assertEquals(TROUBLE, claim { _, _, _ -> Reply(503, """{"error":"this server has no database yet"}""") }.exceptionOrNull()?.message)
     assertEquals(OFFLINE, claim { _, _, _ -> throw IOException("dns error") }.exceptionOrNull()?.message)
     assertEquals(OFFLINE, pairingCode({ _, _, _ -> throw IOException("timed out") }, "https://ima.test", "key").exceptionOrNull()?.message)
+    assertEquals(false, stillRegistered({ _, _, _ -> Reply(401, "{}") }, "https://ima.test", "key"))
+    assertEquals(null, stillRegistered({ _, _, _ -> throw IOException("offline") }, "https://ima.test", "key"))
+    assertTrue(forget({ _, _, _ -> Reply(200, """{"ok":true,"handle":"aarin"}""") }, "https://ima.test", "key").isSuccess)
+    assertEquals("this device is not registered", forget({ _, _, _ -> Reply(401, """{"error":"this device is not registered"}""") }, "https://ima.test", "key").exceptionOrNull()?.message)
 
     assertEquals("That name is taken.", sentence("that name is taken"))
     assertEquals("Could not reach ima. Check your internet connection and try again.", sentence(OFFLINE))
