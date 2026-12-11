@@ -174,7 +174,7 @@ Measured on Windows 11 with the release build (682 kB exe then; 760 kB now that 
 
 It used 109 ms of CPU in total over its first 283 seconds, startup included. It is asleep unless Windows tells it something changed; the one recurring timer is a 30-second "still here" to the server, and only while something is live.
 
-On Android, measured on an Android 11 emulator (x86_64) with the release build (a 20 MB APK for one CPU type; the published one carries two and is 36 MB). This is the tracker's own process, started by the system with the app closed:
+On Android, measured on an Android 11 emulator (x86_64) with the release build (a 20 MB APK for one CPU type; the published one carries two and is 38 MB). This is the tracker's own process, started by the system with the app closed:
 
 | State | CPU over the window | Memory (PSS) |
 | --- | --- | --- |
