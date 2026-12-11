@@ -44,6 +44,7 @@ fun Config.toJson(): JSONObject = JSONObject().apply {
   put("not_games", JSONArray(notGames))
   put("idle_minutes", idleMinutes)
   put("public_history", publicHistory)
+  put("auto_update", autoUpdate)
 }
 
 /** Anything missing keeps its default, as on the desktop. */
@@ -65,5 +66,6 @@ fun configFromJson(o: JSONObject): Config {
     notGames = list("not_games"),
     idleMinutes = o.optInt("idle_minutes", d.idleMinutes),
     publicHistory = o.optBoolean("public_history", d.publicHistory),
+    autoUpdate = o.optBoolean("auto_update", d.autoUpdate),
   )
 }

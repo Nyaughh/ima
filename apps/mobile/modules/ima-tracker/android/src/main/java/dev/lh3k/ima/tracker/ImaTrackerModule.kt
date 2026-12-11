@@ -47,6 +47,9 @@ class ImaTrackerModule : Module() {
         listening = true
         // Opening the app is the one moment Android always lets the tracker start.
         TrackerService.reload(it)
+        // It is also a good moment to look for a new release, tracker or no tracker.
+        val app = it.applicationContext
+        Thread({ Updater.run(app, false) }, "ima-update").start()
       }
     }
 
@@ -81,6 +84,7 @@ class ImaTrackerModule : Module() {
             .put("notifications", Build.VERSION.SDK_INT < 33 || context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == 0),
         )
         .put("device", Build.MODEL ?: "Android")
+        .put("update", Updater.status(context))
         .toString()
     }
 
@@ -121,6 +125,10 @@ class ImaTrackerModule : Module() {
       store.setKey(key)
       store.save(store.config().copy(server = address, handle = name))
       TrackerService.reload(context)
+    }
+
+    AsyncFunction("update") {
+      Updater.run(context, true)?.let { throw CodedException("ERR_UPDATE", it, null) }
     }
 
     AsyncFunction("pairingCode") {

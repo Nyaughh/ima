@@ -47,6 +47,9 @@ function useNow(running: boolean): number {
   return now;
 }
 
+/** The public instance, for people who do not run their own. */
+const PUBLIC_SERVER = 'https://ima.lh3k.dev';
+
 export default function App() {
   const dark = useColorScheme() === 'dark';
   const c = THEMES[dark ? 'cute-dark' : 'cute'];
@@ -67,7 +70,7 @@ export default function App() {
     <View style={s.screen}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       {!state.registered ? (
-        <Connect s={s} c={c} device={state.device} />
+        <Connect s={s} c={c} state={state} />
       ) : picking ? (
         <Exclusions s={s} c={c} config={state.config} onDone={() => setPicking(false)} />
       ) : (
@@ -80,8 +83,9 @@ export default function App() {
 type Styles = ReturnType<typeof styles>;
 type Shared = { s: Styles; c: Palette };
 
-function Connect({ s, c, device }: Shared & { device: string }) {
-  const [server, setServer] = useState('');
+function Connect({ s, c, state }: Shared & { state: TrackerState }) {
+  const { device } = state;
+  const [server, setServer] = useState(PUBLIC_SERVER);
   const [handle, setHandle] = useState('');
   const [name, setName] = useState(device);
   const [code, setCode] = useState('');
@@ -120,6 +124,7 @@ function Connect({ s, c, device }: Shared & { device: string }) {
       <Pressable style={[s.button, (!ready || busy) && s.off]} disabled={!ready || busy} onPress={connect} accessibilityRole="button">
         <Text style={s.buttonText}>{busy ? 'Connecting' : 'Connect'}</Text>
       </Pressable>
+      <About s={s} c={c} state={state} />
     </ScrollView>
   );
 }
@@ -201,7 +206,45 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
         <View style={s.line} />
         <Row s={s} label="Disconnect this device" onPress={() => tracker.disconnect()} />
       </View>
+      <About s={s} c={c} state={state} />
     </ScrollView>
+  );
+}
+
+/** The version, the update that is waiting if there is one, and whether updates install themselves. */
+function About({ s, c, state }: Shared & { state: TrackerState }) {
+  const { config, update } = state;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const install = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await tracker.update();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'It did not work');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Text style={s.heading}>App</Text>
+      <View style={s.group}>
+        <Row s={s} label="Version" value={update.current} />
+        {update.available ? (
+          <>
+            <View style={s.line} />
+            <Row s={s} label={`Version ${update.available}`} value={busy ? 'Getting it' : 'Install'} onPress={busy ? undefined : install} />
+          </>
+        ) : null}
+        <View style={s.line} />
+        <Toggle s={s} c={c} label="Update automatically" value={config.auto_update} onChange={(auto_update) => tracker.setConfig({ ...config, auto_update })} />
+      </View>
+      {error ? <Text style={s.error}>{error}</Text> : null}
+    </>
   );
 }
 

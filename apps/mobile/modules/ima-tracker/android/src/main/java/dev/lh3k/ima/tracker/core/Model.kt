@@ -63,6 +63,8 @@ data class Config(
   val idleMinutes: Int = 5,
   /** Let anyone see history totals, not only what is live. */
   val publicHistory: Boolean = false,
+  /** Install new releases as they are published. */
+  val autoUpdate: Boolean = true,
 ) {
   fun categoryOn(category: Category) = !paused && when (category) {
     Category.MUSIC -> categories.music

@@ -23,10 +23,12 @@
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.VIBRATE"
-      ]
+      ],
+      "versionCode": 100
     },
     "plugins": [
-      "./plugins/tracker-process"
+      "./plugins/tracker-process",
+      "./plugins/release-signing"
     ]
   }
 }

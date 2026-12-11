@@ -51,6 +51,8 @@ private const val HEARTBEAT_MS = 30_000L
 private const val LOOKBACK_MS = 3_600_000L
 private const val CHANNEL = "tracking"
 private const val NOTIFICATION = 1
+private const val UPDATE_FIRST_MS = 2 * 60 * 1000L
+private const val UPDATE_EVERY_MS = 6 * 60 * 60 * 1000L
 
 // UsageEvents.Event types, by number so they exist on every API level.
 private const val ACTIVITY_RESUMED = 1
@@ -123,6 +125,17 @@ class TrackerService : Service() {
     listening = true
     wire()
     publish()
+    // Whatever asked for an update to be confirmed has been dealt with or is stale.
+    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(Updater.NOTIFICATION)
+    handler.postDelayed(updateCheck, UPDATE_FIRST_MS)
+  }
+
+  /** Looks for a new release now and then; the updater itself decides whether it is time. */
+  private val updateCheck = object : Runnable {
+    override fun run() {
+      Thread({ Updater.run(applicationContext, false) }, "ima-update").start()
+      handler.postDelayed(this, UPDATE_EVERY_MS)
+    }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -467,9 +480,9 @@ class TrackerService : Service() {
   }
 }
 
-/** Starts the tracker again after the phone restarts, if it was on. */
+/** Starts the tracker again after the phone restarts or the app is updated, if it was on. */
 class BootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.action == Intent.ACTION_BOOT_COMPLETED) TrackerService.reload(context)
+    if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) TrackerService.reload(context)
   }
 }

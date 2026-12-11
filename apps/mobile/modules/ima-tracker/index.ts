@@ -13,6 +13,7 @@ export type Config = {
   not_games: string[];
   idle_minutes: number;
   public_history: boolean;
+  auto_update: boolean;
 };
 
 export type TrackerState = {
@@ -26,6 +27,8 @@ export type TrackerState = {
   live: Activity[];
   access: { usage: boolean; media: boolean; notifications: boolean };
   device: string;
+  /** This version, and a newer one when there is one to install. */
+  update: { current: string; available: string | null };
 };
 
 export type InstalledApp = { id: string; name: string };
@@ -35,6 +38,7 @@ declare class ImaTrackerModule extends NativeModule<{ onChange: () => void }> {
   setConfig(json: string): void;
   connect(server: string, handle: string, device: string, code: string): Promise<void>;
   pairingCode(): Promise<string>;
+  update(): Promise<void>;
   disconnect(): void;
   apps(): Promise<string>;
   openSettings(which: 'usage' | 'media' | 'app'): void;
@@ -62,6 +66,8 @@ export const tracker = {
   setConfig: (config: Config) => native.setConfig(JSON.stringify(config)),
   connect: (server: string, handle: string, device: string, code: string) => plain(native.connect(server, handle, device, code)),
   pairingCode: () => plain(native.pairingCode()),
+  /** Looks for a newer release and installs it; Android may ask to confirm. */
+  update: () => plain(native.update()),
   disconnect: () => native.disconnect(),
   apps: async (): Promise<InstalledApp[]> => JSON.parse(await native.apps()),
   openSettings: (which: 'usage' | 'media' | 'app') => native.openSettings(which),
