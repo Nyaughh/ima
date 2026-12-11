@@ -26,7 +26,7 @@ use ima_core::{
     config::toggle,
     games,
     sync::{forget, pairing_code, sentence, Http, Msg, Worker, LINK_NOT_REGISTERED, LINK_OFFLINE},
-    Category, Config, Engine, Foreground, Media, Session, Signal,
+    Art, Category, Config, Engine, Foreground, Media, Session, Signal,
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, BOOLEAN, ERROR_ALREADY_EXISTS, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM},
@@ -51,7 +51,7 @@ use windows_sys::Win32::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO};
 
 use super::{
-    autostart, foreground, icon, install, media,
+    art, autostart, foreground, icon, install, media,
     paths::Paths,
     setup,
     tray::{self, Menu},
@@ -69,6 +69,8 @@ const WM_SHOW: u32 = WM_APP + 5;
 const WM_SETUP_DONE: u32 = WM_APP + 6;
 /// The server deleted this computer's name.
 const WM_FORGOTTEN: u32 = WM_APP + 7;
+/// The icon thread has read a program's icon.
+const WM_ART: u32 = WM_APP + 8;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -119,7 +121,15 @@ struct App {
     sync_thread: Option<JoinHandle<()>>,
     link: Arc<AtomicU8>,
     media: Sender<media::Cmd>,
-    media_inbox: Arc<Mutex<Vec<Option<Media>>>>,
+    media_inbox: Arc<Mutex<Vec<(Option<Media>, Option<Art>)>>>,
+    /// Asks the icon thread for a program's icon; its answers wait here.
+    art: Sender<(String, String)>,
+    art_inbox: Arc<Mutex<Vec<(String, Option<Art>)>>>,
+    /// Each program's icon once it is read (None: it has none). A program in
+    /// here has been asked for.
+    pictures: HashMap<String, Option<Art>>,
+    /// The cover of what is playing: its title, artist and picture.
+    cover: Option<(String, String, Art)>,
     media_on: bool,
     focus_hook: HWINEVENTHOOK,
     title_hook: HWINEVENTHOOK,
@@ -176,7 +186,7 @@ impl App {
     fn after(&mut self, out: Vec<Session>) {
         for s in out {
             log(|| format!("{} {:?} {} ({})", if s.end.is_some() { "end  " } else { "start" }, s.category, s.name, s.app));
-            let _ = self.sync.send(Msg::Upsert(s));
+            self.send(s);
         }
         unsafe {
             match self.engine.deadline() {
@@ -194,6 +204,40 @@ impl App {
             }
         }
         self.show_status();
+    }
+
+    /// Queues a session the engine allowed, with its picture if there is one.
+    /// The picture goes with it, so nothing is sent for anything not shared.
+    fn send(&self, mut s: Session) {
+        let art = match s.category {
+            Category::Music => self.cover.as_ref().filter(|(title, artist, _)| s.title.as_deref() == Some(title) && s.detail.as_deref().unwrap_or("") == artist).map(|(_, _, art)| art),
+            _ => self.pictures.get(&s.app).and_then(Option::as_ref),
+        };
+        if let Some(art) = art {
+            s.art = Some(art.id.clone());
+            let _ = self.sync.send(Msg::Art(art.clone()));
+        }
+        let _ = self.sync.send(Msg::Upsert(s));
+    }
+
+    /// Sends the live sessions a picture just arrived for again, with it.
+    fn resend_live(&self, which: impl Fn(&Session) -> bool) {
+        let live: Vec<Session> = self.engine.live().filter(|s| which(s)).cloned().collect();
+        for s in live {
+            self.send(s);
+        }
+    }
+
+    fn on_art(&mut self) {
+        let read: Vec<(String, Option<Art>)> = self.art_inbox.lock().map(|mut inbox| std::mem::take(&mut *inbox)).unwrap_or_default();
+        for (app, art) in read {
+            log(|| format!("icon of {app}: {}", art.as_ref().map_or("none".into(), |a| format!("{} {} bytes", a.mime, a.data.len()))));
+            let found = art.is_some();
+            self.pictures.insert(app.clone(), art);
+            if found {
+                self.resend_live(|s| s.category != Category::Music && s.app == app);
+            }
+        }
     }
 
     fn show_status(&mut self) {
@@ -221,6 +265,14 @@ impl App {
         let fg = read.map(|(fg, _)| fg);
         if let Some(fg) = &fg {
             self.last_app = Some(fg.clone());
+            if !fg.path.is_empty() && !self.pictures.contains_key(&fg.exe) {
+                // Read once per program, ahead of any session that may need it.
+                if self.pictures.len() > 500 {
+                    self.pictures.clear();
+                }
+                self.pictures.insert(fg.exe.clone(), None);
+                let _ = self.art.send((fg.exe.clone(), fg.path.clone()));
+            }
         }
         self.signal(Signal::Foreground(fg));
     }
@@ -377,10 +429,17 @@ impl App {
     }
 
     fn on_media(&mut self) {
-        let reports: Vec<Option<Media>> = self.media_inbox.lock().map(|mut inbox| std::mem::take(&mut *inbox)).unwrap_or_default();
+        let reports: Vec<(Option<Media>, Option<Art>)> = self.media_inbox.lock().map(|mut inbox| std::mem::take(&mut *inbox)).unwrap_or_default();
         // A report that was already on its way when music was switched off is dropped.
-        if let Some(latest) = reports.into_iter().last().filter(|_| self.media_on) {
+        if let Some((latest, cover)) = reports.into_iter().last().filter(|_| self.media_on) {
+            let came = cover.is_some();
+            log(|| format!("cover: {}", cover.as_ref().map_or("none".into(), |a| format!("{} {} bytes", a.mime, a.data.len()))));
+            self.cover = latest.as_ref().zip(cover).map(|(m, art)| (m.title.clone(), m.artist.clone(), art));
             self.signal(Signal::Media(latest));
+            if came {
+                // The cover may have come after the track was already sent.
+                self.resend_live(|s| s.category == Category::Music);
+            }
         }
     }
 
@@ -657,6 +716,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(App::on_media);
             0
         }
+        WM_ART => {
+            with_app(App::on_art);
+            0
+        }
         WM_SHOW => {
             match with_app(|app| app.needs_setup().then(|| app.setup_start())) {
                 Some(Some(start)) => setup::open_window(hwnd, WM_SETUP_DONE, start),
@@ -773,11 +836,19 @@ pub fn run(paths: Paths) {
 
         let media_inbox = Arc::new(Mutex::new(Vec::new()));
         let (inbox, target) = (media_inbox.clone(), hwnd as isize);
-        let media = media::spawn(move |playing| {
+        let media = media::spawn(move |playing, cover| {
             if let Ok(mut inbox) = inbox.lock() {
-                inbox.push(playing);
+                inbox.push((playing, cover));
             }
             PostMessageW(target as HWND, WM_MEDIA, 0, 0);
+        });
+        let art_inbox = Arc::new(Mutex::new(Vec::new()));
+        let inbox = art_inbox.clone();
+        let art = art::spawn(move |app, picture| {
+            if let Ok(mut inbox) = inbox.lock() {
+                inbox.push((app, picture));
+            }
+            PostMessageW(target as HWND, WM_ART, 0, 0);
         });
 
         let icons = [icon::make(false), icon::make(true)];
@@ -791,6 +862,10 @@ pub fn run(paths: Paths) {
             link,
             media,
             media_inbox,
+            art,
+            art_inbox,
+            pictures: HashMap::new(),
+            cover: None,
             media_on: false,
             focus_hook: null_mut(),
             title_hook: null_mut(),

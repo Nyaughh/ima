@@ -11,10 +11,11 @@ use std::{
     time::Duration,
 };
 
-use ima_core::{sources, Media};
+use ima_core::{sources, Art, Media};
 use windows::{
     core::Result,
     Foundation::TypedEventHandler,
+    Storage::Streams::IRandomAccessStreamReference,
     Media::Control::{
         CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status, MediaPropertiesChangedEventArgs, PlaybackInfoChangedEventArgs, SessionsChangedEventArgs,
@@ -105,9 +106,9 @@ impl Watch {
         }
     }
 
-    /// What is playing: the session Windows considers current if it is
-    /// playing, otherwise any other that is.
-    fn read(&self) -> Option<Media> {
+    /// What is playing, and its cover if it has one: the session Windows
+    /// considers current if it is playing, otherwise any other that is.
+    fn read(&self) -> Option<Playing> {
         if let Some(media) = self.manager.GetCurrentSession().ok().and_then(|s| playing(&s)) {
             return Some(media);
         }
@@ -123,7 +124,9 @@ impl Drop for Watch {
     }
 }
 
-fn playing(session: &Session) -> Option<Media> {
+type Playing = (Media, Option<IRandomAccessStreamReference>);
+
+fn playing(session: &Session) -> Option<Playing> {
     if session.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? != Status::Playing {
         return None;
     }
@@ -134,12 +137,16 @@ fn playing(session: &Session) -> Option<Media> {
     }
     let artist = props.Artist().map(|a| a.to_string_lossy().trim().to_string()).unwrap_or_default();
     let (source, source_name) = sources::describe(&session.SourceAppUserModelId().ok()?.to_string_lossy());
-    Some(Media { source, source_name, title, artist })
+    Some((Media { source, source_name, title, artist }, props.Thumbnail().ok()))
 }
 
-fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, report: impl Fn(Option<Media>)) {
+fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, report: impl Fn(Option<Media>, Option<Art>)) {
+    super::art::init_thread();
     let mut watch: Option<Watch> = None;
     let mut last: Option<Media> = None;
+    // Players often add the cover a moment after the title: a track reported
+    // without one is reported again once it has one.
+    let mut last_had_cover = false;
 
     while let Ok(cmd) = rx.recv() {
         let mut resubscribe = false;
@@ -187,16 +194,21 @@ fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, report: impl Fn(Option<Media>)) {
             w.subscribe(&tx);
         }
         let now = w.read();
-        if force || now != last {
-            last = now.clone();
-            report(now);
+        let media = now.as_ref().map(|(m, _)| m.clone());
+        let thumbnail = now.and_then(|(_, t)| t);
+        let cover_came = media.is_some() && media == last && !last_had_cover && thumbnail.is_some();
+        if force || media != last || cover_came {
+            let cover = thumbnail.as_ref().and_then(super::art::cover);
+            last_had_cover = cover.is_some();
+            last = media.clone();
+            report(media, cover);
         }
     }
 }
 
 /// Starts the media thread, idle until it is sent [`Cmd::Start`]. `report` is
 /// called from that thread whenever what is playing changes.
-pub fn spawn(report: impl Fn(Option<Media>) + Send + 'static) -> Sender<Cmd> {
+pub fn spawn(report: impl Fn(Option<Media>, Option<Art>) + Send + 'static) -> Sender<Cmd> {
     let (tx, rx) = mpsc::channel();
     let own = tx.clone();
     let _ = thread::Builder::new().name("ima-media".into()).spawn(move || run(rx, own, report));

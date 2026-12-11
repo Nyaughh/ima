@@ -175,7 +175,7 @@ impl Drop for Hasher {
     }
 }
 
-fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     let mut hasher = Hasher::new()?;
     hasher.update(data).then_some(())?;
     hasher.finish()

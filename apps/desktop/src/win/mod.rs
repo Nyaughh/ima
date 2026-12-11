@@ -2,6 +2,7 @@
 //! sleeps in the message loop, and the two worker threads sleep on channels.
 
 mod app;
+mod art;
 mod autostart;
 mod cli;
 mod foreground;
