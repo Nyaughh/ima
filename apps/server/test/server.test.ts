@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import type { HistoryResponse, NowResponse } from "@ima/core";
+import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { openDb } from "../src/db.ts";
+import { localDb } from "../src/local.ts";
 import { createHandler, type Env } from "../src/handler.ts";
 import { releaseInfo } from "../src/home.ts";
 import { HttpError, rangeStart, type SignupGate } from "../src/store.ts";
@@ -14,9 +13,9 @@ const OTHER_KEY = "o".repeat(48);
 const T0 = Date.UTC(2026, 11, 11, 12, 0, 0);
 
 function server(signup = { open: true } as SignupGate, extra: Partial<Env> = {}) {
-  const file = join(mkdtempSync(join(tmpdir(), "ima-test-")), "ima.db").replace(/\\/g, "/");
   const clock = { now: T0 };
-  const handle = createHandler({ db: openDb(`file:${file}`), signup, now: () => clock.now, ...extra });
+  // Each server gets a Postgres of its own, in memory.
+  const handle = createHandler({ db: localDb(), signup, now: () => clock.now, ...extra });
   const call = async (method: string, path: string, body?: unknown, key?: string) => {
     const res = await handle(
       new Request(`http://ima.test${path}`, {
@@ -256,4 +255,55 @@ test("a full server takes no new handles but still adds devices", async () => {
   assert.equal(refused.status, 403);
   const code = ((await s.call("POST", "/v1/pair", {}, KEY)).body as { code: string }).code;
   assert.equal((await s.register("aarin", OTHER_KEY, { pair: code })).status, 200);
+});
+
+test("the driver used when deployed gives the same answers as the in-process database", async () => {
+  // The other tests talk to PGlite directly. This one puts the real client in
+  // front of it, over a socket, so its parameters, counts and number parsing
+  // are covered too.
+  const local = localDb();
+  const socket = new PGLiteSocketServer({ db: await local.pg(), port: 0, host: "127.0.0.1" });
+  await socket.start();
+  // One connection: every connection to this stand-in shares a single session.
+  const remote = openDb(`postgres://postgres@${socket.getServerConn()}/postgres`, { max: 1 });
+
+  const story = async (s: ReturnType<typeof server>) => {
+    assert.equal((await s.register()).status, 200);
+    assert.equal((await s.register("other")).status, 409);
+    const code = ((await s.call("POST", "/v1/pair", {}, KEY)).body as { code: string }).code;
+    assert.equal((await s.register("aarin", OTHER_KEY, { pair: code })).status, 200);
+    assert.equal((await s.register("aarin", "x".repeat(48), { pair: code })).status, 409);
+    await s.sync([song(), editor()], ["song-0001", "app-00001"], { utc_offset: 330, settings: { public_history: true } });
+    s.clock.now += 90_000;
+    await s.sync([song({ end: s.clock.now })], ["app-00001"]);
+    s.clock.now += 30_000;
+    await s.sync([], ["app-00001"]);
+    return {
+      now: (await s.call("GET", "/u/aarin/now.json")).body as NowResponse,
+      history: (await s.call("GET", "/u/aarin/history.json?range=week&limit=5")).body as HistoryResponse,
+      missing: (await s.call("GET", "/u/nobody/now.json")).status,
+    };
+  };
+
+  try {
+    const viaDriver = await story(server({ open: true }, { db: remote }));
+    assert.deepEqual(viaDriver, await story(server()));
+    assert.equal(viaDriver.missing, 404);
+    assert.equal(viaDriver.now.online, true);
+    assert.strictEqual(viaDriver.now.lastSeen, T0 + 120_000);
+    assert.strictEqual(viaDriver.now.activities[0]!.start, T0);
+    assert.strictEqual(viaDriver.history.totalMs, 120_000);
+    assert.deepEqual(
+      viaDriver.history.apps.map((a) => [a.category, a.name, a.ms, a.sessions]),
+      [
+        ["app", "Visual Studio Code", 120_000, 1],
+        ["music", "Spotify", 90_000, 1],
+      ],
+    );
+    assert.strictEqual(viaDriver.history.sessions.find((a) => a.category === "music")!.end, T0 + 90_000);
+  } finally {
+    await remote.close();
+    await socket.stop();
+    await local.close();
+  }
 });

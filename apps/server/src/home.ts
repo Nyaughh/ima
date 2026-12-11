@@ -214,7 +214,7 @@ ${host}/u/${handle}/history.json?range=week</code></pre>
 
 <section>
 <h2>Host your own</h2>
-<p>The server is one request handler on SQLite. Run it on your own machine or on Vercel, then point the apps at it: <code>--server</code> on Windows, the server address field on Android. The <a href="${REPO}#run-it">README</a> has the steps.</p>
+<p>The server is one request handler on Postgres. Run it on your own machine or on Vercel, then point the apps at it: <code>--server</code> on Windows, the server address field on Android. The <a href="${REPO}#run-it">README</a> has the steps.</p>
 </section>
 </main>
 

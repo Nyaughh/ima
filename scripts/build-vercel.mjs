@@ -2,9 +2,8 @@
 // that answers every address. vercel.json runs this as the build command.
 //
 // Everything is bundled into a single file so the function does not depend on
-// how the workspace's packages are laid out on disk. The database client is
-// swapped for its HTTP-only build: the hosted database is reached over HTTPS,
-// and the full client carries a native SQLite library that is no use here.
+// how the workspace's packages are laid out on disk. The Postgres client is
+// plain JavaScript, so it bundles with everything else.
 
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
@@ -33,9 +32,6 @@ await build({
   legalComments: "none",
   // The launcher wants the listener itself, not a module with a default export.
   footer: { js: "module.exports = module.exports.default;" },
-  alias: { "@libsql/client": "@libsql/client/web" },
-  // Optional speed-ups of the WebSocket library; it works without them.
-  external: ["bufferutil", "utf-8-validate"],
   define: { IMA_EMBED: JSON.stringify(readFileSync(at("apps/server/public/embed.js"), "utf8")) },
 });
 

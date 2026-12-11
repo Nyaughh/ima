@@ -3,8 +3,7 @@
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { CATEGORIES, HANDLE, LIVE_WINDOW_MS, type Activity, type AppTotal, type Category, type HistoryResponse, type NowResponse, type Range } from "@ima/core";
-import type { InStatement, Row } from "@libsql/client";
-import type { Db } from "./db.ts";
+import type { Db, Row, Statement } from "./db.ts";
 
 export class HttpError extends Error {
   status: number;
@@ -41,10 +40,7 @@ export interface Device {
 
 export async function deviceByKey(db: Db, key: string): Promise<Device | null> {
   if (!/^[\w-]{32,128}$/.test(key)) return null;
-  const res = await db.execute({
-    sql: `SELECT d.id, d.user_id, d.last_seen, u.handle FROM devices d JOIN users u ON u.id = d.user_id WHERE d.key_hash = ?`,
-    args: [hashKey(key)],
-  });
+  const res = await db.query(`SELECT d.id, d.user_id, d.last_seen, u.handle FROM devices d JOIN users u ON u.id = d.user_id WHERE d.key_hash = $1`, [hashKey(key)]);
   const row = res.rows[0];
   return row ? { id: Number(row.id), userId: Number(row.user_id), handle: String(row.handle), lastSeen: Number(row.last_seen) } : null;
 }
@@ -80,7 +76,7 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     throw new HttpError(409, "that device is registered under another handle");
   }
 
-  const found = await db.execute({ sql: `SELECT id, (SELECT COUNT(*) FROM devices WHERE user_id = users.id) AS devices FROM users WHERE handle = ?`, args: [handle] });
+  const found = await db.query(`SELECT id, (SELECT COUNT(*) FROM devices WHERE user_id = users.id) AS devices FROM users WHERE handle = $1`, [handle]);
   const user = found.rows[0];
   if (user) {
     // Joining a handle that exists takes one of its keys, or a pairing code
@@ -88,8 +84,8 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     const mine = signedIn?.userId === Number(user.id);
     if (!mine) {
       const code = normalCode(b.pair);
-      const used = code ? await db.execute({ sql: `DELETE FROM pairings WHERE code_hash = ? AND user_id = ? AND expires_at > ?`, args: [hashKey(code), Number(user.id), now] }) : null;
-      if (!used?.rowsAffected) throw new HttpError(409, code ? "that pairing code is wrong or has expired" : "that handle is taken");
+      const used = code ? await db.query(`DELETE FROM pairings WHERE code_hash = $1 AND user_id = $2 AND expires_at > $3`, [hashKey(code), Number(user.id), now]) : null;
+      if (!used?.count) throw new HttpError(409, code ? "that pairing code is wrong or has expired" : "that handle is taken");
     }
     if (Number(user.devices) >= MAX_DEVICES) throw new HttpError(409, "that handle has too many devices");
   } else if (gate.inviteCode) {
@@ -98,23 +94,21 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     throw new HttpError(403, "sign-ups are closed on this server");
   }
   if (!user && gate.maxHandles) {
-    const count = await db.execute(`SELECT COUNT(*) AS n FROM users`);
+    const count = await db.query(`SELECT COUNT(*) AS n FROM users`);
     if (Number(count.rows[0]?.n) >= gate.maxHandles) throw new HttpError(403, "this server is not taking new handles right now");
   }
 
   try {
-    await db.batch(
-      [
-        { sql: `INSERT OR IGNORE INTO users (handle, created_at) VALUES (?, ?)`, args: [handle, now] },
-        {
-          sql: `INSERT INTO devices (user_id, name, platform, key_hash, created_at) SELECT id, ?, ?, ?, ? FROM users WHERE handle = ?`,
-          args: [name, platform, hashKey(key), now, handle],
-        },
-      ],
-      "write",
-    );
+    await db.batch([
+      { sql: `INSERT INTO users (handle, created_at) VALUES ($1, $2) ON CONFLICT (handle) DO NOTHING`, args: [handle, now] },
+      {
+        sql: `INSERT INTO devices (user_id, name, platform, key_hash, created_at) SELECT id, $1::text, $2::text, $3::text, $4::bigint FROM users WHERE handle = $5`,
+        args: [name, platform, hashKey(key), now, handle],
+      },
+    ]);
   } catch (err) {
-    if (String((err as Error).message).includes("UNIQUE")) throw new HttpError(409, "that device is already registered");
+    // 23505 is Postgres for "that value is already there": the key, here.
+    if ((err as { code?: string }).code === "23505") throw new HttpError(409, "that device is already registered");
     throw err;
   }
   return { handle, created: !user };
@@ -133,13 +127,10 @@ function normalCode(v: unknown): string | null {
 export async function createPairing(db: Db, device: Device, now: number): Promise<{ code: string; expires: number }> {
   const code = Array.from(randomBytes(8), (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join("");
   const expires = now + PAIRING_MS;
-  await db.batch(
-    [
-      { sql: `DELETE FROM pairings WHERE expires_at <= ? OR user_id = ?`, args: [now, device.userId] },
-      { sql: `INSERT INTO pairings (code_hash, user_id, expires_at) VALUES (?, ?, ?)`, args: [hashKey(code), device.userId, expires] },
-    ],
-    "write",
-  );
+  await db.batch([
+    { sql: `DELETE FROM pairings WHERE expires_at <= $1 OR user_id = $2`, args: [now, device.userId] },
+    { sql: `INSERT INTO pairings (code_hash, user_id, expires_at) VALUES ($1, $2, $3)`, args: [hashKey(code), device.userId, expires] },
+  ]);
   return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expires };
 }
 
@@ -161,7 +152,7 @@ export async function applySync(db: Db, device: Device, body: unknown, now: numb
   // Times are the device's; shifting by the difference between its clock and
   // ours keeps history right even when the device's clock is wrong.
   const skew = now - sent;
-  const stmts: InStatement[] = [];
+  const stmts: Statement[] = [];
   let dropped = 0;
 
   for (const raw of sessions) {
@@ -182,7 +173,7 @@ export async function applySync(db: Db, device: Device, body: unknown, now: numb
     }
     stmts.push({
       sql: `INSERT INTO sessions (device_id, id, user_id, category, app, name, title, detail, started_at, ended_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             ON CONFLICT (device_id, id) DO UPDATE SET name = excluded.name, title = excluded.title, detail = excluded.detail, ended_at = excluded.ended_at`,
       args: [device.id, id, device.userId, category, app, name, text(s.title, 200), text(s.detail, 200), Math.round(start), end === null ? null : Math.round(end)],
     });
@@ -192,21 +183,21 @@ export async function applySync(db: Db, device: Device, body: unknown, now: numb
   // list closes the session at the last time we know the device was alive.
   const lastAlive = device.lastSeen || now;
   stmts.push({
-    sql: `UPDATE sessions SET ended_at = MAX(started_at, ?) WHERE device_id = ? AND ended_at IS NULL AND id NOT IN (${open.map(() => "?").join(",") || "''"})`,
+    sql: `UPDATE sessions SET ended_at = GREATEST(started_at, $1::bigint) WHERE device_id = $2 AND ended_at IS NULL${open.length ? ` AND id NOT IN (${open.map((_, i) => `$${i + 3}`).join(",")})` : ""}`,
     args: [lastAlive, device.id, ...open],
   });
-  stmts.push({ sql: `UPDATE devices SET last_seen = ? WHERE id = ?`, args: [now, device.id] });
+  stmts.push({ sql: `UPDATE devices SET last_seen = $1 WHERE id = $2`, args: [now, device.id] });
 
   const offset = Number(b.utc_offset);
   if (Number.isInteger(offset) && Math.abs(offset) <= 14 * 60) {
-    stmts.push({ sql: `UPDATE users SET utc_offset = ? WHERE id = ?`, args: [offset, device.userId] });
+    stmts.push({ sql: `UPDATE users SET utc_offset = $1 WHERE id = $2`, args: [offset, device.userId] });
   }
   const settings = (b.settings ?? {}) as Record<string, unknown>;
   if (typeof settings.public_history === "boolean") {
-    stmts.push({ sql: `UPDATE users SET public_history = ? WHERE id = ?`, args: [settings.public_history ? 1 : 0, device.userId] });
+    stmts.push({ sql: `UPDATE users SET public_history = $1 WHERE id = $2`, args: [settings.public_history, device.userId] });
   }
 
-  await db.batch(stmts, "write");
+  await db.batch(stmts);
   return { accepted: sessions.length - dropped, dropped };
 }
 
@@ -222,11 +213,11 @@ export interface UserRow {
   lastSeen: number | null;
 }
 
-const USER_SQL = `SELECT u.id, u.handle, u.public_history, u.utc_offset, (SELECT MAX(last_seen) FROM devices WHERE user_id = u.id) AS last_seen FROM users u WHERE u.handle = ?`;
+const USER_SQL = `SELECT u.id, u.handle, u.public_history, u.utc_offset, (SELECT MAX(last_seen) FROM devices WHERE user_id = u.id) AS last_seen FROM users u WHERE u.handle = $1`;
 
 function toUser(row: Row | undefined): UserRow | null {
   if (!row) return null;
-  return { id: Number(row.id), handle: String(row.handle), publicHistory: Number(row.public_history) === 1, utcOffset: Number(row.utc_offset), lastSeen: Number(row.last_seen) || null };
+  return { id: Number(row.id), handle: String(row.handle), publicHistory: row.public_history === true, utcOffset: Number(row.utc_offset), lastSeen: Number(row.last_seen) || null };
 }
 
 function toActivity(row: Row, end: number | null): Activity {
@@ -245,25 +236,22 @@ function toActivity(row: Row, end: number | null): Activity {
 
 export async function getUser(db: Db, handle: string): Promise<UserRow | null> {
   if (!HANDLE.test(handle)) return null;
-  return toUser((await db.execute({ sql: USER_SQL, args: [handle] })).rows[0]);
+  return toUser((await db.query(USER_SQL, [handle])).rows[0]);
 }
 
 /** What the person is doing now: open sessions on devices that are still checking in. */
 export async function getNow(db: Db, handle: string, now: number): Promise<NowResponse | null> {
   if (!HANDLE.test(handle)) return null;
-  const [users, live] = await db.batch(
-    [
-      { sql: USER_SQL, args: [handle] },
-      {
-        sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform
-              FROM sessions s JOIN devices d ON d.id = s.device_id
-              WHERE s.user_id = (SELECT id FROM users WHERE handle = ?) AND s.ended_at IS NULL AND d.last_seen > ?
-              ORDER BY s.started_at DESC LIMIT 12`,
-        args: [handle, now - LIVE_WINDOW_MS],
-      },
-    ],
-    "read",
-  );
+  const [users, live] = await db.batch([
+    { sql: USER_SQL, args: [handle] },
+    {
+      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform
+            FROM sessions s JOIN devices d ON d.id = s.device_id
+            WHERE s.user_id = (SELECT id FROM users WHERE handle = $1) AND s.ended_at IS NULL AND d.last_seen > $2
+            ORDER BY s.started_at DESC, s.id LIMIT 12`,
+      args: [handle, now - LIVE_WINDOW_MS],
+    },
+  ]);
   const user = toUser(users!.rows[0]);
   if (!user) return null;
   const activities = live!.rows.map((row) => toActivity(row, null));
@@ -284,30 +272,31 @@ export function rangeStart(range: Range, utcOffsetMinutes: number, now: number):
  */
 export async function getHistory(db: Db, user: UserRow, range: Range, now: number, limit = 50): Promise<HistoryResponse> {
   const from = rangeStart(range, user.utcOffset, now);
-  const end = `COALESCE(s.ended_at, CASE WHEN d.last_seen > :fresh THEN :to ELSE MAX(d.last_seen, s.started_at) END)`;
+  // The casts tell Postgres these are 64-bit: left to guess from "$2 - 172800000"
+  // it picks a 32-bit integer, which a time in milliseconds does not fit.
+  const [USER, FROM, TO, FRESH] = ["$1::bigint", "$2::bigint", "$3::bigint", "$4::bigint"];
+  const args = [user.id, from, now, now - LIVE_WINDOW_MS];
+  const end = `COALESCE(s.ended_at, CASE WHEN d.last_seen > ${FRESH} THEN ${TO} ELSE GREATEST(d.last_seen, s.started_at) END)`;
   // Sessions longer than two days are rare enough that the lower bound, which
   // keeps this an index range scan, is worth the undercount.
-  const where = `s.user_id = :user AND s.started_at < :to AND s.started_at >= :from - ${2 * DAY} AND ${end} > :from`;
-  const args = { user: user.id, from, to: now, fresh: now - LIVE_WINDOW_MS };
+  const where = `s.user_id = ${USER} AND s.started_at < ${TO} AND s.started_at >= ${FROM} - ${2 * DAY} AND ${end} > ${FROM}`;
 
-  const [totals, recent] = await db.batch(
-    [
-      {
-        sql: `SELECT s.category, s.app, MAX(s.name) AS name, COUNT(*) AS sessions, SUM(MIN(${end}, :to) - MAX(s.started_at, :from)) AS ms
-              FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
-              GROUP BY s.category, s.app ORDER BY ms DESC LIMIT 100`,
-        args,
-      },
-      {
-        sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform,
-                CASE WHEN s.ended_at IS NULL AND d.last_seen > :fresh THEN NULL ELSE ${end} END AS ended
-              FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
-              ORDER BY s.started_at DESC LIMIT ${Math.max(1, Math.min(200, Math.floor(limit)))}`,
-        args,
-      },
-    ],
-    "read",
-  );
+  const [totals, recent] = await db.batch([
+    {
+      // SUM of a bigint is a numeric, which would come back as text.
+      sql: `SELECT s.category, s.app, MAX(s.name) AS name, COUNT(*) AS sessions, SUM(LEAST(${end}, ${TO}) - GREATEST(s.started_at, ${FROM}))::bigint AS ms
+            FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
+            GROUP BY s.category, s.app ORDER BY ms DESC, s.app LIMIT 100`,
+      args,
+    },
+    {
+      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform,
+              CASE WHEN s.ended_at IS NULL AND d.last_seen > ${FRESH} THEN NULL ELSE ${end} END AS ended
+            FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
+            ORDER BY s.started_at DESC, s.id LIMIT ${Math.max(1, Math.min(200, Math.floor(limit)))}`,
+      args,
+    },
+  ]);
 
   const apps: AppTotal[] = totals!.rows.map((r) => ({ category: String(r.category) as Category, app: String(r.app), name: String(r.name), ms: Number(r.ms), sessions: Number(r.sessions) }));
   const byCategory: Partial<Record<Category, number>> = {};

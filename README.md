@@ -28,7 +28,7 @@ Both apps update themselves; see [Releases and updates](#releases-and-updates).
 | Name | ima | Short, a sibling to kofuda, and unlike "rn" it is not read as React Native |
 | Desktop tracker | Rust on plain Win32, no webview | The only way to sit at a few MB and zero idle CPU all day |
 | Backend | One web-standard `Request -> Response` handler | Runs unchanged locally, self-hosted, or as a Vercel Function |
-| Database | SQLite everywhere: a file locally, Turso when hosted | No account needed to develop or self-host, and the tested code path is the deployed one |
+| Database | Postgres. Hosted, any Postgres with a connection string; locally and in the tests, PGlite, which is Postgres running inside Node | Every host has a Postgres to offer. Nothing to install to develop, and the SQL that is tested is the SQL that runs. It was SQLite with Turso at first; the public instance had no data yet, so nothing had to be moved |
 | Hosting | Vercel | Same as kofuda; a CDN in front of the card and JSON keeps polling cheap |
 | Live updates | The widget polls a CDN-cached JSON endpoint | No connection held open per visitor; a hidden tab stops polling |
 | Mobile | Expo for the screens, native Kotlin for the Android tracking service | Shares the TypeScript packages; tracking has to be native to run in the background |
@@ -44,7 +44,7 @@ Both apps update themselves; see [Releases and updates](#releases-and-updates).
 | Trusting a Windows update | An ECDSA P-256 signature over `ima windows <version> <sha256>`, checked with Windows' own crypto against a public key built into the tracker | Someone who gets into the GitHub account still cannot put a program on anyone's computer, and no crypto library is added to the tracker |
 | Trusting an Android update | The hash from the manifest, then Android's own rule that an update carries the installed app's signing key | The platform already enforces it; a second signature would add nothing |
 | Where releases are built | On the maintainer's machine, by `scripts/release.mjs` | The two signing keys never leave that machine: not in the repo, not in CI secrets |
-| Deploy shape | `scripts/build-vercel.mjs` bundles the handler, its packages and the widget into one function | Nothing depends on how a workspace is laid out on the host, and the database client's native SQLite library stays out of it |
+| Deploy shape | `scripts/build-vercel.mjs` bundles the handler, its packages and the widget into one function | Nothing depends on how a workspace is laid out on the host. The Postgres client is plain JavaScript, so it goes in the same file |
 | Sign-ups on the public instance | Open, up to `IMA_MAX_HANDLES` handles | The downloads use this server by default, so claiming a handle cannot need a code; the cap bounds what a script can do |
 | Home page | Rendered by the server, no script on it | It stays up without the database, and the version and sizes on it come from the release itself |
 
@@ -73,7 +73,7 @@ To work on it. Needs Node 22.18 or newer, pnpm, and Rust (stable, with the MSVC 
 
 ```
 pnpm install
-pnpm dev                 # backend on http://localhost:8787, SQLite file in apps/server/.data
+pnpm dev                 # backend on http://localhost:8787, data in apps/server/.data, no Postgres to install
 pnpm build:desktop       # target/release/ima.exe
 ```
 
@@ -212,14 +212,15 @@ They are not in the repo and nothing uploads them. **Back that folder up.** Ever
 
 ## Host your own
 
-The backend runs anywhere Node does. Locally or on a server of your own: `node apps/server/dev.ts` behind a reverse proxy, with `IMA_DB` pointing at a file. On Vercel: import the repo (the build is `vercel.json`'s), add a Turso database from the Marketplace, which sets the two `TURSO_` variables, and set the sign-up variables below.
+The backend runs anywhere Node does and keeps its data in Postgres. On a server of your own: `node apps/server/dev.ts` behind a reverse proxy, with `DATABASE_URL` pointing at your Postgres. On Vercel: import the repo (the build is `vercel.json`'s), add a Postgres database from the Marketplace (Neon, for one, sets `DATABASE_URL` and `POSTGRES_URL` on the project) or set `DATABASE_URL` yourself for a database you already have, then set the sign-up variables below and redeploy. The tables are made on the first request; there is no migration step to run.
+
+With no `DATABASE_URL`, `dev.ts` keeps the data in `apps/server/.data/pg` using PGlite. That is meant for development: one process, no backups.
 
 Environment variables, set in the hosting provider and never in the repo:
 
 | Variable | Meaning |
 | --- | --- |
-| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | The hosted database |
-| `IMA_DB` | A local database instead, e.g. `file:.data/ima.db` |
+| `DATABASE_URL` | The Postgres database, as `postgres://user:password@host/name`. `POSTGRES_URL` is read if this is not set |
 | `IMA_INVITE_CODE` | New handles must give this code (`ima setup --invite CODE`) |
 | `IMA_OPEN_SIGNUP=1` | Anyone may claim a handle; `pnpm dev` sets this for local use |
 | `IMA_MAX_HANDLES` | With open sign-ups, stop taking new handles at this many |
@@ -231,7 +232,7 @@ Point the apps at your server with `ima setup --server https://your.host --handl
 
 ## Not done yet
 
-- **The public instance's database.** ima.lh3k.dev serves the home page, the downloads and the example card, but claiming a handle there answers 503 until a Turso database is connected to its Vercel project. That takes accepting Turso's terms in Vercel, which is the account owner's to do.
+- **The public instance's database.** ima.lh3k.dev serves the home page, the downloads and the example card, but claiming a handle there answers 503 until a Postgres database is connected to its Vercel project. Adding one from the Marketplace takes accepting the provider's terms in Vercel, which is the account owner's to do.
 - **Updates on Android 12 and newer.** Both updaters were checked against the real 0.1.0 release: a 0.0.9 Windows tracker replaced itself and restarted, and a 0.0.9 Android app on an Android 11 emulator downloaded 0.1.0 and installed it after the two prompts Android 11 shows. Installing without a prompt needs Android 12, which has not been run.
 - **Android, past the emulator.** Checked on an Android 11 emulator only. Not yet run on Android 12 or newer (which is stricter about starting a service in the background) or on a real phone, and no game was installed to see one detected. There is no store listing.
 - **A Windows certificate.** `ima.exe` is not signed for SmartScreen, so Windows warns the first time it runs. Updates are checked with the project's own key, which SmartScreen knows nothing about.

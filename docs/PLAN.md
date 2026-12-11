@@ -5,7 +5,7 @@
 | Question | Choice |
 | --- | --- |
 | Name | ima |
-| Backend and hosting | One web-standard handler on Vercel; SQLite everywhere (a file locally, Turso when hosted) |
+| Backend and hosting | One web-standard handler on Vercel; Postgres (hosted when deployed, PGlite locally and in tests) |
 | Mobile | Expo (React Native) with a native Kotlin tracking module; package id `dev.lh3k.ima` |
 | Accounts in the first version | None. A handle, plus a key each device makes for itself. Sign-ups gated by an invite code |
 
@@ -13,7 +13,7 @@
 
 - **Desktop tracker**: Rust, plain Win32. No webview. `windows-sys` for the tray, hooks and settings; WinRT only for the media session.
 - **Shared tracker core** (`crates/ima-core`): settings, the privacy filter, the session engine, the outbox and sync. Pure and unit-tested; a platform only turns OS events into `Signal`s.
-- **Backend** (`apps/server`): `Request -> Response`, no framework. `@libsql/client` speaks both a local SQLite file and Turso, so the tested code path is the deployed one.
+- **Backend** (`apps/server`): `Request -> Response`, no framework. Data is in Postgres behind a two-call interface (`src/db.ts`): the `postgres` client when deployed, PGlite (`src/local.ts`) for local work and the tests, and one test that puts the real client in front of PGlite.
 - **Shared TypeScript** (`packages/*`): run as source by Node's type stripping; only the widget is bundled (esbuild, one 11 kB file).
 
 ## Data model
@@ -70,7 +70,7 @@ A category that is off, an excluded app, or a paused tracker produces nothing.
 ## Build order
 
 1. Done: monorepo, shared packages, backend, card, widget, Windows tracker, measured.
-2. Done: deployed at ima.lh3k.dev as one bundled function (`scripts/build-vercel.mjs`), with a home page that has the downloads. Waiting on a Turso database from the Vercel Marketplace; without it the home page works and the API answers 503.
+2. Done: deployed at ima.lh3k.dev as one bundled function (`scripts/build-vercel.mjs`), with a home page that has the downloads. Waiting on a Postgres database (`DATABASE_URL`), from the Vercel Marketplace or elsewhere; without it the home page works and the API answers 503.
 3. Done: releases on GitHub, built and signed by `scripts/release.mjs`; both apps install new ones by themselves (README, "Releases and updates").
 4. Done: pairing a second device with a code; the Android tracker (see below).
 5. iOS: see below.
