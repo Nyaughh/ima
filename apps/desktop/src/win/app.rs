@@ -25,7 +25,7 @@ use std::{
 use ima_core::{
     config::toggle,
     games,
-    sync::{pairing_code, sentence, Http, Msg, Worker, LINK_NOT_REGISTERED, LINK_OFFLINE},
+    sync::{forget, pairing_code, sentence, Http, Msg, Worker, LINK_NOT_REGISTERED, LINK_OFFLINE},
     Category, Config, Engine, Foreground, Media, Session, Signal,
 };
 use windows_sys::Win32::{
@@ -48,6 +48,8 @@ use windows_sys::Win32::{
     },
 };
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO};
+
 use super::{
     autostart, foreground, icon, install, media,
     paths::Paths,
@@ -65,6 +67,8 @@ const WM_UPDATED: u32 = WM_APP + 4;
 /// of ima that someone opened while this one was running.
 const WM_SHOW: u32 = WM_APP + 5;
 const WM_SETUP_DONE: u32 = WM_APP + 6;
+/// The server deleted this computer's name.
+const WM_FORGOTTEN: u32 = WM_APP + 7;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -103,6 +107,7 @@ const ID_QUIT: usize = 13;
 const ID_PAIR: usize = 14;
 const ID_UPDATE: usize = 15;
 const ID_HELP: usize = 16;
+const ID_FORGET: usize = 17;
 const ID_UNHIDE: usize = 1000;
 
 struct App {
@@ -283,6 +288,17 @@ impl App {
         }
     }
 
+    /// The name is gone from the server: stop sharing and forget the key.
+    fn forgotten(&mut self) {
+        self.paths.keys().remove(&self.cfg.server, &self.cfg.handle);
+        log(|| format!("deleted {}", self.cfg.handle));
+        let mut cfg = self.cfg.clone();
+        cfg.handle.clear();
+        cfg.public_history = false;
+        self.apply(cfg, true);
+        let _ = self.sync.send(Msg::Account { server: self.cfg.server.clone(), key: None });
+    }
+
     /// The first-run window got a name: take on what was chosen there.
     fn finish_setup(&mut self, done: setup::Outcome) {
         let mut cfg = self.cfg.clone();
@@ -439,6 +455,7 @@ impl App {
         } else {
             menu.item(ID_PROFILE, "Open my page", false);
             menu.item(ID_PAIR, "Add a device", false);
+            menu.item(ID_FORGET, "Delete my name", false);
         }
         menu.item(ID_SETTINGS, "Settings file", false);
         menu.item(ID_QUIT, "Quit", false);
@@ -481,6 +498,7 @@ impl App {
             ID_AUTOSTART => return autostart::set(!autostart::is_on(), &install::settle(self.paths.is_portable())),
             ID_PROFILE => return open(&format!("{}/u/{}", cfg.server.trim_end_matches('/'), cfg.handle)),
             ID_PAIR => return show_pairing_code(cfg.server, cfg.handle, self.key()),
+            ID_FORGET => return ask_to_forget(self.hwnd, cfg.server, cfg.handle, self.key()),
             ID_HELP => {
                 // Posted: the window is made once this borrow of the app is over.
                 unsafe { PostMessageW(self.hwnd, WM_SHOW, 0, 0) };
@@ -542,6 +560,29 @@ fn show_pairing_code(server: String, handle: String, key: Option<String>) {
             Err(why) => sentence(&why),
         };
         unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("ima · add a device").as_ptr(), MB_OK | MB_SETFOREGROUND) };
+    });
+}
+
+/// Asks before deleting the name, then deletes it. On its own thread, like the
+/// pairing code; the app hears of it through WM_FORGOTTEN.
+fn ask_to_forget(hwnd: HWND, server: String, handle: String, key: Option<String>) {
+    let hwnd = hwnd as isize;
+    let _ = std::thread::Builder::new().name("ima-forget".into()).spawn(move || {
+        let question = format!(
+            "Delete {handle}?\n\nThis deletes your name, your page and everything ima has kept for it, on every device. Your other devices stop sharing, and anyone may pick the name afterwards.\n\nThis cannot be undone."
+        );
+        let answer = unsafe { MessageBoxW(null_mut(), wide(&question).as_ptr(), wide("ima · delete my name").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) };
+        if answer != IDYES {
+            return;
+        }
+        match key.ok_or_else(|| "this computer is not set up yet".to_string()).and_then(|key| forget(&Http::new(), &server, &key)) {
+            Ok(()) => unsafe {
+                PostMessageW(hwnd as HWND, WM_FORGOTTEN, 0, 0);
+            },
+            Err(why) => unsafe {
+                MessageBoxW(null_mut(), wide(&sentence(&why)).as_ptr(), wide("ima · delete my name").as_ptr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+            },
+        }
     });
 }
 
@@ -624,6 +665,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_FORGOTTEN => {
+            with_app(App::forgotten);
+            tray::notify(hwnd, "Your name is deleted", "Nothing is shared now. To start again, choose Set up in the menu.");
+            0
+        }
         WM_SETUP_DONE => {
             let done = *Box::from_raw(lparam as *mut setup::Outcome);
             with_app(|app| app.finish_setup(done));
@@ -687,10 +733,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 pub fn run(paths: Paths) {
     unsafe {
         // One tracker per person: a second copy would double every session.
-        let only_one = CreateMutexW(null(), 0, wide("Local\\ima-tracker").as_ptr());
+        // A copy with its own IMA_HOME folder counts as another person.
+        let name = paths.instance();
+        let only_one = CreateMutexW(null(), 0, wide(&format!("Local\\ima-tracker{}", name.strip_prefix("ima").unwrap_or(""))).as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // Opened twice: the copy that is running shows itself instead.
-            let running = FindWindowW(wide("ima-tracker").as_ptr(), null());
+            let running = FindWindowW(wide("ima-tracker").as_ptr(), wide(&name).as_ptr());
             if !running.is_null() {
                 PostMessageW(running, WM_SHOW, 0, 0);
             }
@@ -708,7 +756,7 @@ pub fn run(paths: Paths) {
         RegisterClassW(&wc);
         // A normal top-level window that is never shown: unlike a message-only
         // window it receives power, session and taskbar broadcasts.
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide("ima").as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), instance, null());
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(&name).as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), instance, null());
         if hwnd.is_null() {
             return;
         }

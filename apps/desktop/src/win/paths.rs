@@ -27,6 +27,18 @@ impl Paths {
         self.portable
     }
 
+    /// What this copy is called among running copies: one per folder of
+    /// settings, so a copy with IMA_HOME runs beside the installed one.
+    pub fn instance(&self) -> String {
+        if !self.portable {
+            return "ima".into();
+        }
+        // FNV-1a: stable across runs, unlike the standard library's hasher.
+        let folder = self.config.to_string_lossy().to_lowercase();
+        let hash = folder.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        format!("ima {hash:016x}")
+    }
+
     pub fn keys(&self) -> KeyStore {
         if self.portable {
             KeyStore::File(self.state.join("device-keys.json"))

@@ -2,7 +2,8 @@
 # what it shows, and optionally presses a key in it. Usage:
 #   tray-menu.ps1            read the menu, then close it
 #   tray-menu.ps1 -Key m     read the menu, then pick the item starting with "m"
-param([string]$Key = "")
+#   -ProcessId 1234          the copy to use, when more than one is running (a test copy beside an installed one)
+param([string]$Key = "", [int]$ProcessId = 0)
 
 Add-Type @"
 using System;
@@ -33,9 +34,14 @@ function Read-Menu($menu, $indent = "") {
   }
 }
 
-$tracker = [U]::FindWindowW("ima-tracker", [NullString]::Value)
+$tracker = [IntPtr]::Zero; $trackerPid = 0; $count = 0
+$h = [IntPtr]::Zero
+while (($h = [U]::FindWindowExW([IntPtr]::Zero, $h, "ima-tracker", [NullString]::Value)) -ne [IntPtr]::Zero) {
+  $p = 0; [void][U]::GetWindowThreadProcessId($h, [ref]$p); $count++
+  if ($ProcessId -eq 0 -or $p -eq $ProcessId) { $tracker = $h; $trackerPid = $p }
+}
 if ($tracker -eq [IntPtr]::Zero) { "tracker window not found"; exit 1 }
-$trackerPid = 0; [void][U]::GetWindowThreadProcessId($tracker, [ref]$trackerPid)
+if ($ProcessId -eq 0 -and $count -gt 1) { "$count copies of ima are running; say which with -ProcessId"; exit 1 }
 
 # WM_APP+1 with WM_RBUTTONUP is exactly what the shell sends on a right click.
 [void][U]::PostMessageW($tracker, 0x8001, [IntPtr]::Zero, [IntPtr]0x0205)

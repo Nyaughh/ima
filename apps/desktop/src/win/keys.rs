@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fs, path::PathBuf, ptr::null_mut};
 
-use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
+use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
 
 use super::util::wide;
 
@@ -61,6 +61,22 @@ impl KeyStore {
                 cred.CredentialBlobSize = blob.len() as u32;
                 cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
                 CredWriteW(&cred, 0) != 0
+            },
+        }
+    }
+
+    /// Forgets the key for a name, after the name is deleted.
+    pub fn remove(&self, server: &str, handle: &str) {
+        let name = target(server, handle);
+        match self {
+            Self::File(path) => {
+                let mut all = read_file(path);
+                if all.remove(&name).is_some() {
+                    let _ = serde_json::to_string(&all).map(|text| fs::write(path, text));
+                }
+            }
+            Self::Vault => unsafe {
+                CredDeleteW(wide(&name).as_ptr(), CRED_TYPE_GENERIC, 0);
             },
         }
     }
