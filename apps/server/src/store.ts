@@ -52,19 +52,26 @@ export interface SignupGate {
   open?: boolean;
   /** No new handles once the server has this many. */
   maxHandles?: number;
+  /** New handles one network address may claim in a day. */
+  perAddressPerDay?: number;
 }
+
+// Names that would read as the service itself, or as a page of the site.
+const RESERVED = new Set(
+  "about account admin administrator api app apps assets card contact dev docs download embed example help home ima info legal login logout mail me moderator news null official owner privacy profile register root security settings setup signup staff static status support system team terms test undefined user users widget www you".split(" "),
+);
 
 /**
  * Claims a handle for a new person, or adds a device to an existing one.
  * `signedIn` is the device the request authenticated as, if any: adding a
  * device to a handle that exists needs one of that person's keys.
  */
-export async function register(db: Db, body: unknown, signedIn: Device | null, gate: SignupGate, now: number): Promise<{ handle: string; created: boolean }> {
+export async function register(db: Db, body: unknown, signedIn: Device | null, gate: SignupGate, now: number, address?: string): Promise<{ handle: string; created: boolean }> {
   const b = (body ?? {}) as Record<string, unknown>;
   const handle = String(b.handle ?? "").toLowerCase();
   const key = String(b.key ?? "");
   const dev = (b.device ?? {}) as Record<string, unknown>;
-  if (!HANDLE.test(handle)) throw new HttpError(400, "a handle is 2 to 24 letters, numbers, dashes or underscores");
+  if (!HANDLE.test(handle)) throw new HttpError(400, "a name is 2 to 24 letters, numbers, dashes or underscores, starting with a letter or number");
   if (!/^[\w-]{32,128}$/.test(key)) throw new HttpError(400, "the device key is not valid");
   const name = text(dev.name, 60) ?? "device";
   const platform = text(dev.platform, 20)?.toLowerCase() ?? "unknown";
@@ -73,7 +80,7 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
   if (mine) {
     // Running setup twice is fine; the same key on someone else's handle is not.
     if (mine.handle === handle) return { handle, created: false };
-    throw new HttpError(409, "that device is registered under another handle");
+    throw new HttpError(409, "this device is already set up with another name");
   }
 
   const found = await db.query(`SELECT id, (SELECT COUNT(*) FROM devices WHERE user_id = users.id) AS devices FROM users WHERE handle = $1`, [handle]);
@@ -85,9 +92,14 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     if (!mine) {
       const code = normalCode(b.pair);
       const used = code ? await db.query(`DELETE FROM pairings WHERE code_hash = $1 AND user_id = $2 AND expires_at > $3`, [hashKey(code), Number(user.id), now]) : null;
-      if (!used?.count) throw new HttpError(409, code ? "that pairing code is wrong or has expired" : "that handle is taken");
+      if (!used?.count) throw new HttpError(409, code ? "that code is wrong or has expired; get a new one on your other device" : "that name is taken");
     }
-    if (Number(user.devices) >= MAX_DEVICES) throw new HttpError(409, "that handle has too many devices");
+    if (Number(user.devices) >= MAX_DEVICES) throw new HttpError(409, "that name has too many devices");
+  } else if (normalCode(b.pair) && !b.invite) {
+    // Joining was meant, and a typo in the name must not quietly claim a new one.
+    throw new HttpError(404, "no one has that name; check the spelling");
+  } else if (RESERVED.has(handle)) {
+    throw new HttpError(409, "that name is not available");
   } else if (gate.inviteCode) {
     if (!sameSecret(String(b.invite ?? ""), gate.inviteCode)) throw new HttpError(403, "that invite code is not right");
   } else if (!gate.open) {
@@ -95,7 +107,13 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
   }
   if (!user && gate.maxHandles) {
     const count = await db.query(`SELECT COUNT(*) AS n FROM users`);
-    if (Number(count.rows[0]?.n) >= gate.maxHandles) throw new HttpError(403, "this server is not taking new handles right now");
+    if (Number(count.rows[0]?.n) >= gate.maxHandles) throw new HttpError(403, "this server is not taking new names right now");
+  }
+  // Only a hash of the address is kept, and only for a day.
+  const from = !user && gate.perAddressPerDay && address ? hashKey(`signup:${address}`) : null;
+  if (from) {
+    const made = await db.query(`SELECT COUNT(*) AS n FROM signups WHERE address_hash = $1 AND at > $2`, [from, now - DAY]);
+    if (Number(made.rows[0]?.n) >= gate.perAddressPerDay!) throw new HttpError(429, "too many new names from this network today; try again tomorrow");
   }
 
   try {
@@ -105,6 +123,12 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
         sql: `INSERT INTO devices (user_id, name, platform, key_hash, created_at) SELECT id, $1::text, $2::text, $3::text, $4::bigint FROM users WHERE handle = $5`,
         args: [name, platform, hashKey(key), now, handle],
       },
+      ...(from
+        ? [
+            { sql: `DELETE FROM signups WHERE at <= $1`, args: [now - DAY] },
+            { sql: `INSERT INTO signups (address_hash, at) VALUES ($1, $2)`, args: [from, now] },
+          ]
+        : []),
     ]);
   } catch (err) {
     // 23505 is Postgres for "that value is already there": the key, here.

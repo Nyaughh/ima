@@ -16,11 +16,11 @@ function server(signup = { open: true } as SignupGate, extra: Partial<Env> = {})
   const clock = { now: T0 };
   // Each server gets a Postgres of its own, in memory.
   const handle = createHandler({ db: localDb(), signup, now: () => clock.now, ...extra });
-  const call = async (method: string, path: string, body?: unknown, key?: string) => {
+  const call = async (method: string, path: string, body?: unknown, key?: string, from?: string) => {
     const res = await handle(
       new Request(`http://ima.test${path}`, {
         method,
-        headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+        headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}), ...(from ? { "X-Forwarded-For": `${from}, 10.0.0.1` } : {}) },
         body: body ? JSON.stringify(body) : undefined,
       }),
     );
@@ -306,4 +306,40 @@ test("the driver used when deployed gives the same answers as the in-process dat
     await socket.stop();
     await local.close();
   }
+});
+
+test("names: reserved ones, a mistyped one when joining, and a cap per network address", async () => {
+  const s = server({ open: true, perAddressPerDay: 2 });
+  const claim = (name: string, key: string, from: string, extra = {}) => s.call("POST", "/v1/register", { handle: name, key, device: { name: "pc", platform: "windows" }, ...extra }, undefined, from);
+  const key = (letter: string) => letter.repeat(48);
+
+  const reserved = await claim("admin", key("a"), "203.0.113.5");
+  assert.equal(reserved.status, 409);
+  assert.deepEqual(reserved.body, { error: "that name is not available" });
+
+  assert.equal((await claim("one", key("a"), "203.0.113.5")).status, 200);
+  assert.equal((await claim("two", key("b"), "203.0.113.5")).status, 200);
+  const third = await claim("three", key("c"), "203.0.113.5");
+  assert.equal(third.status, 429);
+  assert.match((third.body as { error: string }).error, /too many new names/);
+  // Another address is not held back, and neither is adding a device to a name that exists.
+  assert.equal((await claim("three", key("c"), "198.51.100.7")).status, 200);
+  const code = ((await s.call("POST", "/v1/pair", {}, key("a"))).body as { code: string }).code;
+  const typo = await claim("onee", key("d"), "203.0.113.5", { pair: code });
+  assert.equal(typo.status, 404);
+  assert.match((typo.body as { error: string }).error, /check the spelling/);
+  assert.equal((await claim("one", key("d"), "203.0.113.5", { pair: code })).status, 200);
+  // A day later the address may claim again.
+  s.clock.now += 86_400_000 + 1;
+  assert.equal((await claim("four", key("e"), "203.0.113.5")).status, 200);
+});
+
+test("sign-up tries from one address are slowed down", async () => {
+  const s = server({});
+  let last = 0;
+  for (let i = 0; i < 31; i++) last = (await s.call("POST", "/v1/register", { handle: "nobody", key: "z".repeat(48) }, undefined, "203.0.113.9")).status;
+  assert.equal(last, 429);
+  assert.equal((await s.call("POST", "/v1/register", { handle: "nobody", key: "z".repeat(48) }, undefined, "203.0.113.10")).status, 403);
+  s.clock.now += 10 * 60_000 + 1;
+  assert.equal((await s.call("POST", "/v1/register", { handle: "nobody", key: "z".repeat(48) }, undefined, "203.0.113.9")).status, 403);
 });

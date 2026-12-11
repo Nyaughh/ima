@@ -56,6 +56,26 @@ async function signedIn(req: Request, db: Db): Promise<Device | null> {
   return key ? deviceByKey(db, key) : null;
 }
 
+/** Who is asking, as the proxy in front reports it. Unknown when there is none. */
+function addressOf(req: Request): string | undefined {
+  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip")?.trim() || undefined;
+}
+
+const TRIES = 30;
+const TRIES_WINDOW = 10 * 60_000;
+
+/** Counts sign-up tries per address in this instance: a brake on guessing codes and names, not an exact count. */
+function tryLimiter() {
+  const seen = new Map<string, { from: number; count: number }>();
+  return (address: string | undefined, now: number) => {
+    if (!address) return;
+    if (seen.size > 5000) for (const [k, v] of seen) if (now - v.from > TRIES_WINDOW) seen.delete(k);
+    const entry = seen.get(address);
+    if (!entry || now - entry.from > TRIES_WINDOW) seen.set(address, { from: now, count: 1 });
+    else if (++entry.count > TRIES) throw new HttpError(429, "too many tries; wait a few minutes");
+  };
+}
+
 async function readJson(req: Request): Promise<unknown> {
   if (Number(req.headers.get("content-length")) > MAX_BODY) throw new HttpError(413, "that is too large");
   const raw = await req.text();
@@ -89,7 +109,7 @@ async function staticRoute(req: Request, env: Env): Promise<Response | null> {
   return null;
 }
 
-async function route(req: Request, env: Env): Promise<Response> {
+async function route(req: Request, env: Env, tried: ReturnType<typeof tryLimiter>): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const now = env.now?.() ?? Date.now();
@@ -111,8 +131,10 @@ async function route(req: Request, env: Env): Promise<Response> {
       return json({ ok: true, handle: device.handle, ...(await createPairing(db, device, now)) });
     }
     if (path === "/v1/register") {
+      const address = addressOf(req);
+      tried(address, now);
       const body = await readJson(req);
-      return json({ ok: true, ...(await register(db, body, await signedIn(req, db), env.signup, now)) });
+      return json({ ok: true, ...(await register(db, body, await signedIn(req, db), env.signup, now, address)) });
     }
     throw new HttpError(404, "not found");
   }
@@ -166,6 +188,7 @@ async function route(req: Request, env: Env): Promise<Response> {
 
 export function createHandler(env: Env): (req: Request) => Promise<Response> {
   let ready: Promise<void> | undefined;
+  const tried = tryLimiter();
   return async (req) => {
     try {
       const page = await staticRoute(req, env);
@@ -176,7 +199,7 @@ export function createHandler(env: Env): (req: Request) => Promise<Response> {
         throw err;
       });
       await ready;
-      return await route(req, env);
+      return await route(req, env, tried);
     } catch (err) {
       const known = err instanceof HttpError;
       if (!known) console.error(err);

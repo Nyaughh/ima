@@ -5,6 +5,7 @@
 //   IMA_INVITE_CODE                  new handles need this code
 //   IMA_OPEN_SIGNUP=1                anyone may claim a handle
 //   IMA_MAX_HANDLES                  stop taking new handles at this many
+//   IMA_SIGNUPS_PER_ADDRESS          new handles one network address may claim in a day (5)
 //   IMA_FEATURED_HANDLE              whose live card the home page shows
 
 import { openDb, type Db } from "./db.ts";
@@ -48,6 +49,7 @@ export function handlerFromEnv(extra: Partial<Env> = {}): (req: Request) => Prom
       inviteCode: process.env.IMA_INVITE_CODE || undefined,
       open: process.env.IMA_OPEN_SIGNUP === "1",
       maxHandles: Number(process.env.IMA_MAX_HANDLES) || undefined,
+      perAddressPerDay: Number(process.env.IMA_SIGNUPS_PER_ADDRESS) || 5,
     },
     release: latestRelease(),
     featured: process.env.IMA_FEATURED_HANDLE?.toLowerCase() || undefined,
