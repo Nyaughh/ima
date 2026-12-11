@@ -191,7 +191,7 @@ export function homePage({ origin, release, featured }: HomeOptions): string {
 <p>That is all. ima sits next to the clock and starts with Windows. Right-click its icon to pause it or to change what is shared.</p>
 <h3>Android</h3>
 <ol>
-<li>Download <a href="${DOWNLOAD}/ima.apk">ima.apk</a> on the phone and open it. Android asks once to allow installs from your browser.</li>
+<li>Download <a href="${DOWNLOAD}/ima.apk">ima.apk</a> on the phone and open it. Android asks once to allow installs from your browser. If it says the app is blocked to protect your device, download <a href="${DOWNLOAD}/ima-basic.apk">ima-basic.apk</a> instead: the same app without music, which it does not block.</li>
 <li>Pick a name.</li>
 <li>Allow what it asks for. Each screen says what it is for, and you can say not now.</li>
 </ol>

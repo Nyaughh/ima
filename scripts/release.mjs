@@ -68,8 +68,13 @@ function build(out, only) {
     run("pnpm", ["exec", "expo", "prebuild", "--platform", "android", "--clean", "--no-install"], { cwd: mobile, env: { ...process.env, CI: "1" } });
     const gradlew = process.platform === "win32" ? ".\\gradlew.bat" : "./gradlew";
     // Phones are arm64; x86_64 is the emulator and Chromebooks.
-    run(gradlew, [":app:assembleRelease", "-PreactNativeArchitectures=arm64-v8a,x86_64", "--console=plain", "-q"], { cwd: join(mobile, "android"), env: { ...process.env, ...signing, NODE_ENV: "production" } });
-    copyFileSync(join(mobile, "android/app/build/outputs/apk/release/app-release.apk"), join(out, "ima.apk"));
+    // Built twice: ima.apk, and ima-basic.apk without music, which Play
+    // Protect does not block (see modules/ima-tracker/android/build.gradle).
+    for (const [name, basic] of [["ima.apk", false], ["ima-basic.apk", true]]) {
+      const args = [":app:assembleRelease", "-PreactNativeArchitectures=arm64-v8a,x86_64", `-PimaBasic=${basic}`, "--console=plain", "-q"];
+      run(gradlew, args, { cwd: join(mobile, "android"), env: { ...process.env, ...signing, NODE_ENV: "production" } });
+      copyFileSync(join(mobile, "android/app/build/outputs/apk/release/app-release.apk"), join(out, name));
+    }
   }
 }
 
@@ -101,6 +106,8 @@ function describe(out, version, baseUrl) {
     // with the key the installed app was signed with.
     manifest.android = { ...android, version_code: versionCode(version) };
   }
+  const basic = entry("ima-basic.apk");
+  if (basic) manifest.android_basic = { ...basic, version_code: versionCode(version) };
 
   writeFileSync(join(out, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
   writeFileSync(join(out, "SHA256SUMS.txt"), sums.join("\n") + "\n");
@@ -128,7 +135,7 @@ if (has("--set-version")) {
   }
 
   if (has("--publish")) {
-    const files = ["ima.exe", "ima.apk", "latest.json", "SHA256SUMS.txt"].map((name) => join(out, name));
+    const files = ["ima.exe", "ima.apk", "ima-basic.apk", "latest.json", "SHA256SUMS.txt"].map((name) => join(out, name));
     const missing = files.filter((f) => !existsSync(f));
     if (missing.length) throw new Error(`not publishing an incomplete release; missing: ${missing.join(", ")}`);
     // latest.json goes up with everything else, in one step, so the apps

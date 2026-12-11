@@ -27,6 +27,8 @@ export type TrackerState = {
   live: Activity[];
   access: { usage: boolean; media: boolean; notifications: boolean };
   device: string;
+  /** The build without music (ima-basic.apk), which Play Protect does not block. */
+  basic: boolean;
   /** This version, and a newer one when there is one to install. */
   update: { current: string; available: string | null };
 };

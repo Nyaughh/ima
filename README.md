@@ -14,7 +14,7 @@ No terminal, no account, nothing to configure.
 
 The program is not signed with a Windows certificate, so the first time Windows may stop it with a blue "Windows protected your PC" box: choose More info, then Run anyway.
 
-**Android.** Download [ima.apk](https://github.com/Nyaughh/ima/releases/latest/download/ima.apk) on the phone and open it; Android asks once to allow installs from your browser. Pick a name, then allow what the app asks for. Each screen says what the access is for, and you can say not now.
+**Android.** Download [ima.apk](https://github.com/Nyaughh/ima/releases/latest/download/ima.apk) on the phone and open it; Android asks once to allow installs from your browser. If Android says the app is blocked to protect your device, download [ima-basic.apk](https://github.com/Nyaughh/ima/releases/latest/download/ima-basic.apk) instead: the same app without music. Pick a name, then allow what the app asks for. Each screen says what the access is for, and you can say not now.
 
 **Stopping.** Pause stops sharing at once. Delete my name (in the tray menu on Windows, at the bottom of the app on Android) deletes the name, its page and everything kept for it, on every device.
 
@@ -50,6 +50,7 @@ Both apps update themselves; see [Releases and updates](#releases-and-updates). 
 | Joining with a code | Its own choice, "I already use ima on another device", asking for the name and the code | A wrong name can then be said plainly instead of claiming a new one by accident |
 | A joining device and public totals | It takes on what the name already has | The choice belongs to the name, so a second device does not quietly change it |
 | Other servers on Android | Behind "Use another server", with the invite code box | The public server needs neither, so neither is on the first screen |
+| Android builds | `ima.apk`, and `ima-basic.apk` without the notification listener; the home page offers the basic one when Android blocks the first | Google blocks browser installs of apps with notification access in some countries. Music needs that access, so the only build that installs there is one without music. The basic build never updates into the full one, which would get around the block |
 | Deleting a name | One request from any device on the name deletes the name, its devices, its sessions and its codes; the name is free again at once | Leaving needs to be as easy as joining, and nothing should outlive it. Any device on the name can do it, as any device can add one |
 | A phone whose name was deleted elsewhere | It asks the server when the app is opened (`/v1/me`), and starts over from the first screen with a line saying why | A phone with nothing to share sends nothing, so it would otherwise never find out |
 | Network addresses for the sign-up limit | Kept a day, as an HMAC with a secret that is not in the database (`IMA_ADDRESS_SECRET`, or one made from the database's connection string) | A plain hash of an address can be reversed by trying all four billion of them; with the secret it cannot, from a copy of the data |
@@ -203,7 +204,7 @@ It used 130 ms of CPU in its first six minutes, startup included. Music arrives 
 
 ## Releases and updates
 
-A release is four files on a GitHub release: `ima.exe`, `ima.apk`, `SHA256SUMS.txt` and `latest.json`, which names the version and, for each app, the file's address, size and SHA-256.
+A release is five files on a GitHub release: `ima.exe`, `ima.apk`, `ima-basic.apk`, `SHA256SUMS.txt` and `latest.json`, which names the version and, for each app, the file's address, size and SHA-256. Each Android build updates only to itself: the basic one reads `android_basic`.
 
 **Windows.** The tracker reads `latest.json` a minute and a half after it starts and once a day after that. When it names a newer version, the tracker downloads the program next to itself, checks the size, the hash and the release signature, moves the running program aside, puts the new one in its place and restarts. Sessions that were live are closed and sent first. "Update automatically" in the tray menu turns it off (`auto_update` in the settings file).
 
@@ -255,7 +256,7 @@ Point the apps at your server: on Android, "Use another server" on the first scr
 - **Android, past the emulator.** Checked on an Android 11 emulator only. Not yet run on Android 12 or newer (which is stricter about starting a service in the background) or on a real phone, and no game was installed to see one detected. There is no store listing.
 - **A Windows certificate.** `ima.exe` is not signed for SmartScreen, so Windows warns the first time it runs. Updates are checked with the project's own key, which SmartScreen knows nothing about.
 - **The first run, past the emulator.** Picking a name, the access screens and adding a second device were run on Windows 11 and on an Android 11 emulator, against a local server and against ima.lh3k.dev. Android 13 and newer, which asks for notifications as a separate permission, has not been run.
-- **Play Protect on Android.** In countries where Google runs "enhanced fraud protection" (India among them), Android can refuse to install `ima.apk` from a browser, because it asks for notification access, which ima needs to see the song playing. A Google Play listing would avoid it.
+- **Google Play.** In countries where Google runs "enhanced fraud protection" (India among them), Android refuses to install `ima.apk` from a browser, because it asks for notification access, which ima needs to see the song playing. `ima-basic.apk` leaves that out and installs, without music. A Google Play listing would give everyone music; it needs a Play developer account.
 - **An installer on Windows.** There is no Start menu entry and no uninstaller: ima is one file that copies itself to `%LOCALAPPDATA%\Programs\ima` when start with Windows is on. To remove it, turn off Start with Windows in its menu, choose Quit, and delete that folder.
 - **Choosing another server in the Windows window.** It is a line in `config.json` or the command line.
 - **iOS.** Not started: it cannot be built or run from the Windows machine this was written on, and nothing here is shipped unrun. iOS cannot read other apps' usage in the background; see `docs/PLAN.md` for what an iOS app can do.

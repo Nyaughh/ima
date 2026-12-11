@@ -87,7 +87,8 @@ object Updater {
     }
     return try {
       val manifest = JSONObject(get(MANIFEST))
-      val entry = manifest.optJSONObject("android")
+      // Each build stays itself: the basic one only ever updates to the basic one.
+      val entry = manifest.optJSONObject(if (TrackerService.isBasic(app)) "android_basic" else "android")
       val code = entry?.optLong("version_code") ?: 0
       state.put("checked_at", now)
       if (entry == null || code <= versionCode(app)) {

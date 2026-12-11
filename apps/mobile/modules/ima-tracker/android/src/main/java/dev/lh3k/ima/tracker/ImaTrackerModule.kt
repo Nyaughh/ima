@@ -93,6 +93,7 @@ class ImaTrackerModule : Module() {
             .put("notifications", Build.VERSION.SDK_INT < 33 || context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == 0),
         )
         .put("device", Build.MODEL ?: "Android")
+        .put("basic", TrackerService.isBasic(context))
         .put("update", Updater.status(context))
         .toString()
     }

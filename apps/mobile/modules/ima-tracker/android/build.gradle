@@ -17,6 +17,21 @@ android {
   }
 }
 
+// The basic build (-PimaBasic=true) leaves out MediaListener, the one part
+// Google Play Protect blocks in some countries when an app is installed from a
+// browser. Without it there is no music; the app checks at run time.
+if (project.findProperty("imaBasic") == "true") {
+  def source = file("src/main/AndroidManifest.xml")
+  def basic = layout.buildDirectory.file("basic/AndroidManifest.xml").get().asFile
+  def text = source.text.replaceAll(/(?s)\s*<!-- Android only lets an app see media sessions.*?<\/service>/, "")
+  if (text == source.text || text.contains("BIND_NOTIFICATION_LISTENER_SERVICE")) {
+    throw new GradleException("the basic build could not leave out MediaListener")
+  }
+  basic.parentFile.mkdirs()
+  basic.text = text
+  android.sourceSets.main.manifest.srcFile basic
+}
+
 dependencies {
   // The engine and outbox are plain Kotlin and are tested on the JVM. The
   // framework's JSON classes are stubs there, so the tests bring the real ones.

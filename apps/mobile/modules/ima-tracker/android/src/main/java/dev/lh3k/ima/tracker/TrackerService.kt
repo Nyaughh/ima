@@ -477,6 +477,15 @@ class TrackerService : Service() {
       val mine = ComponentName(context, MediaListener::class.java)
       return enabled.split(':').any { ComponentName.unflattenFromString(it) == mine }
     }
+
+    /** The basic build has no MediaListener, so it cannot be given access to media. See build.gradle. */
+    fun isBasic(context: Context): Boolean =
+      try {
+        context.packageManager.getServiceInfo(ComponentName(context, MediaListener::class.java), 0)
+        false
+      } catch (e: PackageManager.NameNotFoundException) {
+        true
+      }
   }
 }
 

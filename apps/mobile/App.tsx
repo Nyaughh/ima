@@ -179,6 +179,9 @@ function Welcome({ s, c, state, gone, onConnected }: Shared & { state: TrackerSt
 
 type Access = 'media' | 'usage' | 'notifications';
 
+/** Said where the music switch would be, in the build without music. */
+const BASIC = 'This is ima basic, which cannot show music. Google blocks the full app in some countries when it is downloaded from a browser.';
+
 /** After a name is picked: what to share, then each thing Android has to be asked for, one screen each. */
 function FirstRun({ s, c, state, created, onDone }: Shared & { state: TrackerState; created: boolean; onDone: () => void }) {
   const { config, access } = state;
@@ -189,7 +192,7 @@ function FirstRun({ s, c, state, created, onDone }: Shared & { state: TrackerSta
 
   // The next thing to ask for: only what the choices need, and never twice.
   const wanted: Access[] = [];
-  if (config.categories.music && !access.media) wanted.push('media');
+  if (config.categories.music && !access.media && !state.basic) wanted.push('media');
   if ((config.categories.apps || config.categories.games) && !access.usage) wanted.push('usage');
   if (!access.notifications) wanted.push('notifications');
   const ask = chosen ? wanted.find((a) => !later.includes(a)) : undefined;
@@ -241,7 +244,7 @@ function FirstRun({ s, c, state, created, onDone }: Shared & { state: TrackerSta
       undefined,
       <>
         <View style={s.group}>
-          <Toggle {...toggles} label="Music I am listening to" value={config.categories.music} onChange={category('music')} />
+          {state.basic ? <Row s={s} label="Music" detail={BASIC} /> : <Toggle {...toggles} label="Music I am listening to" value={config.categories.music} onChange={category('music')} />}
           <View style={s.line} />
           <Toggle {...toggles} label="The app I have open" value={config.categories.apps} onChange={category('apps')} />
           <View style={s.line} />
@@ -366,7 +369,7 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
 
       <Text style={s.heading}>Track</Text>
       <View style={s.group}>
-        <Toggle {...toggles} label="Music" value={config.categories.music} onChange={category('music')} />
+        {state.basic ? <Row s={s} label="Music" detail={BASIC} /> : <Toggle {...toggles} label="Music" value={config.categories.music} onChange={category('music')} />}
         <View style={s.line} />
         <Toggle {...toggles} label="Apps" value={config.categories.apps} onChange={category('apps')} />
         <View style={s.line} />
@@ -381,8 +384,12 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
       <View style={s.group}>
         <Row s={s} label="Usage access" detail="For apps and games" value={access.usage ? 'On' : 'Allow'} onPress={access.usage ? undefined : () => tracker.openSettings('usage')} />
         <View style={s.line} />
-        <Row s={s} label="Notification access" detail="For music" value={access.media ? 'On' : 'Allow'} onPress={access.media ? undefined : () => tracker.openSettings('media')} />
-        <View style={s.line} />
+        {state.basic ? null : (
+          <>
+            <Row s={s} label="Notification access" detail="For music" value={access.media ? 'On' : 'Allow'} onPress={access.media ? undefined : () => tracker.openSettings('media')} />
+            <View style={s.line} />
+          </>
+        )}
         <Row s={s} label="Notifications" value={access.notifications ? 'On' : 'Allow'} onPress={access.notifications ? undefined : allowNotifications} />
       </View>
 
