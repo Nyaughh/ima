@@ -15,7 +15,10 @@ fun Session.toJson(): JSONObject = JSONObject().apply {
   detail?.let { put("detail", it) }
   put("start", start)
   put("end", end ?: JSONObject.NULL)
+  art?.let { put("art", it) }
 }
+
+fun Art.toJson(): JSONObject = JSONObject().put("id", id).put("type", mime).put("data", data)
 
 fun sessionFromJson(o: JSONObject): Session? {
   val category = Category.entries.firstOrNull { it.wire == o.optString("category") } ?: return null
@@ -30,6 +33,7 @@ fun sessionFromJson(o: JSONObject): Session? {
     detail = if (o.isNull("detail")) null else o.optString("detail"),
     start = o.optLong("start"),
     end = if (o.isNull("end")) null else o.optLong("end"),
+    art = if (o.isNull("art")) null else o.optString("art"),
   )
 }
 

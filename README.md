@@ -51,6 +51,7 @@ Both apps update themselves; see [Releases and updates](#releases-and-updates). 
 | A joining device and public totals | It takes on what the name already has | The choice belongs to the name, so a second device does not quietly change it |
 | Other servers on Android | Behind "Use another server", with the invite code box | The public server needs neither, so neither is on the first screen |
 | Android builds | `ima.apk`, and `ima-basic.apk` without the notification listener; the home page offers the basic one when Android blocks the first | Google blocks browser installs of apps with notification access in some countries. Music needs that access, so the only build that installs there is one without music. The basic build never updates into the full one, which would get around the block |
+| App icons and covers | The tracker reads the app's icon (from the program on Windows, from Android on the phone) and the cover the player gives the system, makes each 64 px, and sends it once, named by its SHA-256. The server keeps them per name, a month past last use, and puts them inside the card as data addresses | GitHub shows a README card through its image proxy, where an SVG may not load anything from elsewhere. A picture only goes with a session the privacy rule let through, so an app left out never has its icon sent either. Windows' own imaging and Android's do the work, so neither app carries an image library |
 | Deleting a name | One request from any device on the name deletes the name, its devices, its sessions and its codes; the name is free again at once | Leaving needs to be as easy as joining, and nothing should outlive it. Any device on the name can do it, as any device can add one |
 | A phone whose name was deleted elsewhere | It asks the server when the app is opened (`/v1/me`), and starts over from the first screen with a line saying why | A phone with nothing to share sends nothing, so it would otherwise never find out |
 | Network addresses for the sign-up limit | Kept a day, as an HMAC with a secret that is not in the database (`IMA_ADDRESS_SECRET`, or one made from the database's connection string) | A plain hash of an address can be reversed by trying all four billion of them; with the secret it cannot, from a copy of the data |
@@ -163,7 +164,7 @@ Replace `HOST` with where the backend runs and `you` with your handle.
 <iframe src="https://HOST/u/you/widget?theme=cute" width="460" height="130" style="border:0"></iframe>
 ```
 
-**Your own display**: `GET /u/you/now.json` and `GET /u/you/history.json?range=today|week|month` (history needs "Share history" on, or a device key as a Bearer token). `packages/client` wraps both.
+**Your own display**: `GET /u/you/now.json` and `GET /u/you/history.json?range=today|week|month` (history needs "Share history" on, or a device key as a Bearer token). Each activity has `art`: the address of the app's icon or the track's cover (a 64 px PNG or JPEG, kept for good under its name), or null. `packages/client` wraps both.
 
 ### Display options
 
@@ -180,6 +181,7 @@ The card takes these as query parameters, the widget as attributes (`hide_title`
 | `max` | Most rows shown |
 | `range` | For `today`: `today`, `week` or `month` |
 | `width` | 260 to 600 |
+| `art` | `0` to show the line icons instead of app icons and covers |
 
 ## How light the tracker is
 

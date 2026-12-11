@@ -2,6 +2,7 @@ package dev.lh3k.ima.tracker
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
@@ -35,7 +36,7 @@ class MediaListener : NotificationListenerService() {
  * changes track, and nothing runs in between. While music is switched off
  * this is stopped, so the tracker is not told about media at all.
  */
-class MediaWatcher(private val context: Context, private val handler: Handler, private val names: (String) -> String, private val report: (Media?) -> Unit) {
+class MediaWatcher(private val context: Context, private val handler: Handler, private val names: (String) -> String, private val report: (Media?, Bitmap?) -> Unit) {
   private val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
   private val component = ComponentName(context, MediaListener::class.java)
   private val watched = LinkedHashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
@@ -95,10 +96,11 @@ class MediaWatcher(private val context: Context, private val handler: Handler, p
     val metadata = playing?.metadata
     val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
     if (playing == null || title.isNullOrBlank()) {
-      report(null)
+      report(null, null)
       return
     }
     val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: ""
-    report(Media(playing.packageName, names(playing.packageName), title.trim(), artist.trim()))
+    val cover = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+    report(Media(playing.packageName, names(playing.packageName), title.trim(), artist.trim()), cover)
   }
 }

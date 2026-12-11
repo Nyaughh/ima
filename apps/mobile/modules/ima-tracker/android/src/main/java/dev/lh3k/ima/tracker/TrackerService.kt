@@ -19,6 +19,7 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -26,6 +27,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import dev.lh3k.ima.tracker.core.Art
+import dev.lh3k.ima.tracker.core.Category
 import dev.lh3k.ima.tracker.core.Config
 import dev.lh3k.ima.tracker.core.Engine
 import dev.lh3k.ima.tracker.core.Foreground
@@ -86,6 +89,10 @@ class TrackerService : Service() {
   private lateinit var engine: Engine
   private var media: MediaWatcher? = null
   private var lastMedia: Media? = null
+  /** Each app's icon once it is read (null: it has none). */
+  private val pictures = HashMap<String, Art?>()
+  /** The cover of what is playing: its title, artist and picture. */
+  private var cover: Triple<String, String, Art>? = null
   private var worker: Thread? = null
   private var listening = false
 
@@ -314,10 +321,36 @@ class TrackerService : Service() {
     emit(out)
   }
 
-  private fun onMedia(playing: Media?) {
-    if (playing == lastMedia) return
+  private fun onMedia(playing: Media?, bitmap: Bitmap?) {
+    // Players often add the cover a moment after the title: then the track
+    // is the same, and only the cover is new.
+    val coverCame = playing != null && playing == lastMedia && cover == null && bitmap != null
+    if (playing == lastMedia && !coverCame) return
+    val art = bitmap?.let(Pictures::cover)
+    cover = if (playing != null && art != null) Triple(playing.title, playing.artist, art) else null
+    if (coverCame) {
+      if (art != null) resendLive { it.category == Category.MUSIC }
+      return
+    }
     lastMedia = playing
     step(Signal.Playing(playing))
+  }
+
+  /** Queues a session the engine allowed, with its picture if there is one. The picture goes with it, so nothing is sent for anything not shared. */
+  private fun send(s: Session) {
+    val art = when (s.category) {
+      Category.MUSIC -> cover?.takeIf { (title, artist) -> s.title == title && (s.detail ?: "") == artist }?.third
+      else -> {
+        if (pictures.size > 500) pictures.clear()
+        pictures.getOrPut(s.app) { Pictures.icon(this, s.app) }
+      }
+    }
+    if (art != null) queue.offer(Msg.Picture(art))
+    queue.offer(Msg.Upsert(if (art != null) s.copy(art = art.id) else s))
+  }
+
+  private fun resendLive(which: (Session) -> Boolean) {
+    engine.live().filter(which).forEach(::send)
   }
 
   private val deadline = Runnable { step(null) }
@@ -329,7 +362,7 @@ class TrackerService : Service() {
   }
 
   private fun emit(sessions: List<Session>) {
-    sessions.forEach { queue.offer(Msg.Upsert(it)) }
+    sessions.forEach(::send)
 
     handler.removeCallbacks(deadline)
     engine.deadline()?.let { handler.postDelayed(deadline, maxOf(0, it - now())) }

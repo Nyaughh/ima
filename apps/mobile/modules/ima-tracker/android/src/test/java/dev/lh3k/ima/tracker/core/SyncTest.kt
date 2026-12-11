@@ -24,7 +24,7 @@ class SyncTest {
     o.push(session("a", 2000))
     val (body, count) = o.payload(5000, 330)
     val v = JSONObject(body)
-    assertEquals(2, count)
+    assertEquals(2, count.sessions)
     assertEquals(2000, v.getJSONArray("sessions").getJSONObject(0).getLong("end"))
     assertTrue(v.getJSONArray("sessions").getJSONObject(1).isNull("end"))
     assertEquals("[\"b\"]", v.getJSONArray("open").toString())
@@ -55,6 +55,24 @@ class SyncTest {
     assertEquals("Could not reach ima. Check your internet connection and try again.", sentence(OFFLINE))
     assertEquals("That code is wrong or has expired. Get a new one on your other device.", sentence("that code is wrong or has expired; get a new one on your other device"))
   }
+  @Test
+  fun `each picture is sent once`() {
+    val o = Outbox()
+    val art = Art.of("image/png", byteArrayOf(1, 2, 3), ByteArray(32) { 7 }) { "AQID" }!!
+    assertEquals("07".repeat(16), art.id)
+    o.pushArt(art)
+    o.pushArt(art)
+    val (body, batch) = o.payload(1, 0)
+    val sent = JSONObject(body).getJSONArray("art")
+    assertEquals(1 to 1, batch.art to sent.length())
+    assertEquals("image/png", sent.getJSONObject(0).getString("type"))
+    o.sent(batch)
+    assertFalse(o.hasWork())
+    o.pushArt(art)
+    assertFalse("the server has it already", o.hasWork())
+    assertEquals(null, Art.of("image/png", ByteArray(Art.MAX_BYTES + 1), ByteArray(32)) { "" })
+  }
+
   @Test
   fun `a setting is sent once`() {
     val o = Outbox()

@@ -20,7 +20,26 @@ data class Session(
   val detail: String?,
   val start: Long,
   val end: Long?,
+  /** The name of its picture (an app icon or a track cover), see [Art]. */
+  val art: String? = null,
 )
+
+/**
+ * A small picture for sessions: an app's icon or a track's cover, a PNG or
+ * JPEG of at most 16 kB, named by the first 32 hex digits of its SHA-256 and
+ * sent once. `data` is base64, made by the platform.
+ */
+data class Art(val id: String, val mime: String, val data: String) {
+  companion object {
+    const val MAX_BYTES = 16 * 1024
+
+    /** From the picture and its SHA-256; null if it is too big to send. */
+    fun of(mime: String, bytes: ByteArray, sha256: ByteArray, base64: (ByteArray) -> String): Art? {
+      if (bytes.isEmpty() || bytes.size > MAX_BYTES) return null
+      return Art(sha256.take(16).joinToString("") { "%02x".format(it) }, mime, base64(bytes))
+    }
+  }
+}
 
 /** The app the person is looking at, as Android reports it. */
 data class Foreground(

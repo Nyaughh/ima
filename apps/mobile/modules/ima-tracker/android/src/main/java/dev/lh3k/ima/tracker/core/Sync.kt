@@ -23,12 +23,22 @@ private const val RETRY_MAX_MS = 300_000L
 private const val BATCH = 200
 private const val KEEP = 5_000
 
+/** Most pictures in one request (the server takes six), and most waiting. */
+private const val ART_BATCH = 6
+private const val KEEP_ART = 24
+
+/** What one request carried: how many sessions and pictures, from the front. */
+data class Batch(val sessions: Int, val art: Int)
+
 const val LINK_OK = 0
 const val LINK_OFFLINE = 1
 const val LINK_NOT_REGISTERED = 2
 
 sealed interface Msg {
   data class Upsert(val session: Session) : Msg
+
+  /** A picture a session sent with [Upsert] names. Each is sent once. */
+  data class Picture(val art: Art) : Msg
 
   /** "Still here": sent on a slow timer while something is live. */
   data object Beat : Msg
@@ -126,6 +136,8 @@ fun forget(transport: Transport, server: String, key: String): Result<Unit> =
 /** What is waiting to be sent, and what the device considers live. */
 class Outbox {
   private val pending = ArrayDeque<Session>()
+  private val art = ArrayDeque<Art>()
+  private val artSent = HashSet<String>()
   private val open = mutableListOf<String>()
   private var publicHistory: Boolean? = null
   private var settingsSent: Boolean? = null
@@ -139,17 +151,24 @@ class Outbox {
     while (pending.size > KEEP) pending.removeFirst()
   }
 
+  fun pushArt(a: Art) {
+    if (a.id in artSent || art.any { it.id == a.id }) return
+    art.addLast(a)
+    while (art.size > KEEP_ART) art.removeFirst()
+  }
+
   fun setPublicHistory(on: Boolean) {
     publicHistory = on
   }
 
-  fun hasWork() = pending.isNotEmpty() || publicHistory != settingsSent
+  fun hasWork() = pending.isNotEmpty() || art.isNotEmpty() || publicHistory != settingsSent
   fun hasOpen() = open.isNotEmpty()
   fun isEmpty() = pending.isEmpty()
 
-  /** The next request body and how many pending sessions it carries. */
-  fun payload(now: Long, utcOffset: Int): Pair<String, Int> {
-    val count = minOf(pending.size, BATCH)
+  /** The next request body and what it carries. */
+  fun payload(now: Long, utcOffset: Int): Pair<String, Batch> {
+    val batch = Batch(minOf(pending.size, BATCH), minOf(art.size, ART_BATCH))
+    val count = batch.sessions
     val body = JSONObject()
       .put("v", 1)
       .put("now", now)
@@ -157,16 +176,19 @@ class Outbox {
       .put("sessions", JSONArray(pending.take(count).map { it.toJson() }))
       .put("open", JSONArray(open))
     publicHistory?.takeIf { it != settingsSent }?.let { body.put("settings", JSONObject().put("public_history", it)) }
-    return body.toString() to count
+    if (batch.art > 0) body.put("art", JSONArray(art.take(batch.art).map { it.toJson() }))
+    return body.toString() to batch
   }
 
-  fun sent(count: Int) {
-    repeat(minOf(count, pending.size)) { pending.removeFirst() }
+  fun sent(batch: Batch) {
+    repeat(minOf(batch.sessions, pending.size)) { pending.removeFirst() }
+    repeat(minOf(batch.art, art.size)) { artSent += art.removeFirst().id }
     settingsSent = publicHistory ?: settingsSent
   }
 
   fun dropBatch() {
     repeat(minOf(pending.size, BATCH)) { pending.removeFirst() }
+    repeat(minOf(art.size, ART_BATCH)) { art.removeFirst() }
   }
 
   fun spill(): String = JSONArray(pending.map { it.toJson() }).toString()
@@ -267,6 +289,10 @@ class Worker(
         is Msg.Upsert -> {
           outbox.push(msg.session)
           if (!retrying && key != null) due = due ?: (clock() + DEBOUNCE_MS)
+        }
+        is Msg.Picture -> {
+          outbox.pushArt(msg.art)
+          if (!retrying && key != null && outbox.hasWork()) due = due ?: (clock() + DEBOUNCE_MS)
         }
         is Msg.Settings -> {
           outbox.setPublicHistory(msg.publicHistory)
