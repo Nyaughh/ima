@@ -178,8 +178,16 @@ export function createHandler(env: Env): (req: Request) => Promise<Response> {
       await ready;
       return await route(req, env);
     } catch (err) {
-      if (err instanceof HttpError) return json({ error: err.message }, err.status);
-      console.error(err);
+      const known = err instanceof HttpError;
+      if (!known) console.error(err);
+      // A card is embedded as an image, and a broken image says nothing: when
+      // the server cannot answer, it still answers with a card.
+      const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname.endsWith("/card.svg") && !(known && err.status < 500)) {
+        const q: Params = Object.fromEntries(url.searchParams);
+        return svg(messageCard(resolveTheme(q), "Unavailable", "the server is not ready", displayOptions(q).width), cdn(30, 0));
+      }
+      if (known) return json({ error: err.message }, err.status);
       return json({ error: "something went wrong" }, 500);
     }
   };

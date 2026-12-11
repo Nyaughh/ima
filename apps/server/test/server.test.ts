@@ -238,6 +238,9 @@ test("the home page shows the newest release and an example card, with or withou
   assert.doesNotMatch(text, /Version/);
   assert.match(text, /src="\/u\/aarin\/card\.svg\?theme=cute"/);
   assert.equal((await bare(new Request("http://ima.test/u/aarin/now.json"))).status, 503);
+  const card = await bare(new Request("http://ima.test/u/aarin/card.svg"));
+  assert.equal(card.status, 200);
+  assert.match(await card.text(), /the server is not ready/);
 });
 
 test("a release manifest that is not one is ignored", () => {
