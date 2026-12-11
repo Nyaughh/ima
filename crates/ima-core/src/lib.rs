@@ -15,4 +15,4 @@ pub mod update;
 
 pub use config::Config;
 pub use engine::Engine;
-pub use model::{Category, Foreground, Media, Session, Signal};
+pub use model::{Art, Category, Foreground, Media, Session, Signal};

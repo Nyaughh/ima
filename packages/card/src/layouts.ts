@@ -1,11 +1,21 @@
-import { awayLine, describe, duration, iconGroup, RANGE_TITLES, visible, type DisplayOptions, type HistoryResponse, type NowResponse } from "@ima/core";
+import { awayLine, describe, duration, iconGroup, RANGE_TITLES, visible, type Activity, type DisplayOptions, type HistoryResponse, type NowResponse } from "@ima/core";
 import type { Theme } from "@ima/themes";
 import { card, esc, PAD, textWidth, truncate } from "./frame.ts";
 
 const NOTHING = "Nothing right now";
 
+/** Data addresses of activities' pictures, keyed by the activity's `art` address. */
+export type Pictures = Record<string, string>;
+
+const pictureOf = (a: Activity, pictures: Pictures) => (a.art ? pictures[a.art] : undefined);
+
+/** A picture with slightly rounded corners, cut to a square. */
+function image(href: string, x: number, y: number, size: number, clip: string): string {
+  return `<clipPath id="${clip}"><rect x="${x}" y="${y}" width="${size}" height="${size}" rx="${size / 6}"/></clipPath><image href="${esc(href)}" x="${x}" y="${y}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clip})"/>`;
+}
+
 /** A heading and one row per live activity. */
-export function nowCard(data: NowResponse, t: Theme, o: DisplayOptions): string {
+export function nowCard(data: NowResponse, t: Theme, o: DisplayOptions, pictures: Pictures = {}): string {
   const W = o.width;
   const title = o.hideTitle ? undefined : o.title || "Right Now";
   const top = title ? 68 : 36;
@@ -18,7 +28,9 @@ export function nowCard(data: NowResponse, t: Theme, o: DisplayOptions): string 
   }
 
   const PITCH = 44;
-  const tx = PAD + 24;
+  // With any picture, every row gets a 32 px square, so the text lines up.
+  const big = rows.some((a) => pictureOf(a, pictures));
+  const tx = PAD + (big ? 44 : 24);
   const room = W - tx - PAD;
   const said: string[] = [];
   const body = rows
@@ -26,7 +38,9 @@ export function nowCard(data: NowResponse, t: Theme, o: DisplayOptions): string 
       const d = describe(a, data.at);
       const y = top + i * PITCH;
       said.push(`${d.verb} ${d.primary}`);
-      return `${iconGroup(d.icon, PAD, y - 12.5, t.accent)}
+      const pic = pictureOf(a, pictures);
+      const mark = pic ? image(pic, PAD, y - 10.5, 32, `p${i}`) : big ? iconGroup(d.icon, PAD + 8, y - 2.5, t.accent) : iconGroup(d.icon, PAD, y - 12.5, t.accent);
+      return `${mark}
 <text class="l" x="${tx}" y="${y}" style="font-size:15px">${esc(truncate(d.primary, room, 15.5))}</text>
 <text class="m" x="${tx}" y="${y + 19}">${esc(truncate(d.secondary, room, 11.5))}</text>`;
     })
@@ -36,7 +50,7 @@ export function nowCard(data: NowResponse, t: Theme, o: DisplayOptions): string 
 }
 
 /** One line, for a tight spot in a README or a site footer. */
-export function compactCard(data: NowResponse, t: Theme, o: DisplayOptions): string {
+export function compactCard(data: NowResponse, t: Theme, o: DisplayOptions, pictures: Pictures = {}): string {
   const W = o.width;
   const H = 44;
   const a = visible(data.activities, o)[0];
@@ -48,14 +62,16 @@ export function compactCard(data: NowResponse, t: Theme, o: DisplayOptions): str
   }
 
   const d = describe(a, data.at);
+  const pic = pictureOf(a, pictures);
+  const x = pic ? 46 : 42;
   // Widths are estimates, so the pieces are tspans in one text run and the
   // renderer does the exact layout; the estimates only decide where to cut.
-  let room = W - 42 - 16 - textWidth(`${d.verb} `, 11.5);
+  let room = W - x - 16 - textWidth(`${d.verb} `, 11.5);
   const primary = truncate(d.primary, Math.max(60, room * 0.62), 13.5);
   room -= textWidth(primary, 13.5) + textWidth(" · ", 11.5);
   const secondary = room > 40 ? truncate(d.secondary, room, 11.5) : "";
-  const body = `${iconGroup(d.icon, 16, 14, t.accent)}
-<text x="42" y="27"><tspan class="m">${esc(d.verb)} </tspan><tspan class="l">${esc(primary)}</tspan>${secondary ? `<tspan class="m"> · ${esc(secondary)}</tspan>` : ""}</text>`;
+  const body = `${pic ? image(pic, 12, 10, 24, "p0") : iconGroup(d.icon, 16, 14, t.accent)}
+<text x="${x}" y="27"><tspan class="m">${esc(d.verb)} </tspan><tspan class="l">${esc(primary)}</tspan>${secondary ? `<tspan class="m"> · ${esc(secondary)}</tspan>` : ""}</text>`;
   return card({ w: W, h: H, t, label: `${d.verb} ${d.primary}`, body });
 }
 

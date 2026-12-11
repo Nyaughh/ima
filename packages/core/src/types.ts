@@ -20,6 +20,8 @@ export interface Activity {
   end: number | null;
   device?: string;
   platform?: string;
+  /** Address of the app's icon or the track's cover, a small PNG or JPEG, when the server has one. */
+  art?: string | null;
 }
 
 /** GET /u/:handle/now.json */
@@ -68,6 +70,16 @@ export interface SyncSession {
   detail?: string | null;
   start: number;
   end?: number | null;
+  /** Name of the session's picture: the first 32 hex digits of its SHA-256. */
+  art?: string | null;
+}
+
+/** A picture, sent once with any sync; at most 16 kB. */
+export interface SyncArt {
+  id: string;
+  type: "image/png" | "image/jpeg";
+  /** Base64. */
+  data: string;
 }
 
 /** POST /v1/sync, with `Authorization: Bearer <device key>`. */
@@ -81,6 +93,8 @@ export interface SyncRequest {
   /** Ids the device still considers live. Anything else open for it is closed. */
   open: string[];
   settings?: { public_history?: boolean };
+  /** Pictures the server may not have yet, at most six. */
+  art?: SyncArt[];
 }
 
 /** POST /v1/register */

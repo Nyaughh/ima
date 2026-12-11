@@ -31,7 +31,7 @@ impl Want {
     }
 
     fn start(self, now: u64) -> Session {
-        Session { id: id::session_id(now), category: self.category, app: self.app, name: self.name, title: self.title, detail: self.detail, start: now, end: None }
+        Session { id: id::session_id(now), category: self.category, app: self.app, name: self.name, title: self.title, detail: self.detail, start: now, end: None, art: None }
     }
 }
 

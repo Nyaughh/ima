@@ -6,7 +6,7 @@
 //! keyed by the session's id, so sending twice is harmless.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs,
     path::PathBuf,
     sync::{
@@ -19,7 +19,7 @@ use std::{
 
 use serde_json::json;
 
-use crate::Session;
+use crate::{Art, Session};
 
 /// Changes that arrive within this long go out as one request.
 const DEBOUNCE: Duration = Duration::from_millis(1500);
@@ -28,6 +28,16 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 /// Most sessions in one request, and most kept while offline.
 const BATCH: usize = 200;
 const KEEP: usize = 5000;
+/// Most pictures in one request (the server takes six), and most waiting.
+const ART_BATCH: usize = 6;
+const KEEP_ART: usize = 24;
+
+/// What one request carried: how many sessions and pictures, from the front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub sessions: usize,
+    pub art: usize,
+}
 
 pub const LINK_OK: u8 = 0;
 pub const LINK_OFFLINE: u8 = 1;
@@ -35,6 +45,8 @@ pub const LINK_NOT_REGISTERED: u8 = 2;
 
 pub enum Msg {
     Upsert(Session),
+    /// A picture a session sent with [`Msg::Upsert`] names. Each is sent once.
+    Art(Art),
     /// "Still here": sent on a slow timer while something is live.
     Beat,
     Settings { public_history: bool },
@@ -161,6 +173,8 @@ pub fn forget(transport: &dyn Transport, server: &str, key: &str) -> Result<(), 
 #[derive(Default)]
 pub struct Outbox {
     pending: VecDeque<Session>,
+    art: VecDeque<Art>,
+    art_sent: HashSet<String>,
     open: Vec<String>,
     public_history: Option<bool>,
     settings_sent: Option<bool>,
@@ -182,37 +196,55 @@ impl Outbox {
         }
     }
 
+    pub fn push_art(&mut self, art: Art) {
+        if self.art_sent.contains(&art.id) || self.art.iter().any(|a| a.id == art.id) {
+            return;
+        }
+        self.art.push_back(art);
+        while self.art.len() > KEEP_ART {
+            self.art.pop_front();
+        }
+    }
+
     pub fn set_public_history(&mut self, on: bool) {
         self.public_history = Some(on);
     }
 
     pub fn has_work(&self) -> bool {
-        !self.pending.is_empty() || self.public_history != self.settings_sent
+        !self.pending.is_empty() || !self.art.is_empty() || self.public_history != self.settings_sent
     }
 
     pub fn has_open(&self) -> bool {
         !self.open.is_empty()
     }
 
-    /// The next request body and how many pending sessions it carries.
-    pub fn payload(&self, now: u64, utc_offset: i32) -> (String, usize) {
-        let count = self.pending.len().min(BATCH);
-        let sessions: Vec<&Session> = self.pending.iter().take(count).collect();
+    /// The next request body and what it carries.
+    pub fn payload(&self, now: u64, utc_offset: i32) -> (String, Batch) {
+        let batch = Batch { sessions: self.pending.len().min(BATCH), art: self.art.len().min(ART_BATCH) };
+        let sessions: Vec<&Session> = self.pending.iter().take(batch.sessions).collect();
         let mut body = json!({ "v": 1, "now": now, "utc_offset": utc_offset, "sessions": sessions, "open": self.open });
         if let Some(on) = self.public_history.filter(|on| Some(*on) != self.settings_sent) {
             body["settings"] = json!({ "public_history": on });
         }
-        (body.to_string(), count)
+        if batch.art > 0 {
+            body["art"] = self.art.iter().take(batch.art).map(Art::json).collect();
+        }
+        (body.to_string(), batch)
     }
 
-    pub fn sent(&mut self, count: usize) {
-        self.pending.drain(..count.min(self.pending.len()));
+    pub fn sent(&mut self, batch: Batch) {
+        self.pending.drain(..batch.sessions.min(self.pending.len()));
+        for art in self.art.drain(..batch.art.min(self.art.len())) {
+            self.art_sent.insert(art.id);
+        }
         self.settings_sent = self.public_history.or(self.settings_sent);
     }
 
     fn drop_batch(&mut self) {
         let count = self.pending.len().min(BATCH);
         self.pending.drain(..count);
+        let count = self.art.len().min(ART_BATCH);
+        self.art.drain(..count);
     }
 
     fn spill(&self) -> String {
@@ -319,6 +351,12 @@ impl Worker {
                         due = Some(due.unwrap_or_else(|| Instant::now() + DEBOUNCE));
                     }
                 }
+                Some(Msg::Art(art)) => {
+                    outbox.push_art(art);
+                    if !retrying && self.key.is_some() && outbox.has_work() {
+                        due = Some(due.unwrap_or_else(|| Instant::now() + DEBOUNCE));
+                    }
+                }
                 Some(Msg::Settings { public_history }) => {
                     outbox.set_public_history(public_history);
                     if !retrying && self.key.is_some() && outbox.has_work() {
@@ -387,7 +425,7 @@ mod tests {
     use std::sync::{mpsc, Mutex};
 
     fn session(id: &str, end: Option<u64>) -> Session {
-        Session { id: id.into(), category: Category::Music, app: "spotify.exe".into(), name: "Spotify".into(), title: Some("Plastic Love".into()), detail: None, start: 1000, end }
+        Session { id: id.into(), category: Category::Music, app: "spotify.exe".into(), name: "Spotify".into(), title: Some("Plastic Love".into()), detail: None, start: 1000, end, art: None }
     }
 
     #[test]
@@ -398,7 +436,7 @@ mod tests {
         o.push(session("a", Some(2000)));
         let (body, count) = o.payload(5000, 330);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(count, 2);
+        assert_eq!(count.sessions, 2);
         assert_eq!(v["sessions"][0]["end"], 2000);
         assert_eq!(v["open"], json!(["b"]));
         assert_eq!((v["v"].as_u64(), v["now"].as_u64(), v["utc_offset"].as_i64()), (Some(1), Some(5000), Some(330)));
@@ -407,6 +445,23 @@ mod tests {
         o.sent(count);
         assert!(!o.has_work());
         assert!(o.has_open(), "b is still live, so heartbeats continue");
+    }
+
+    #[test]
+    fn each_picture_is_sent_once() {
+        let mut o = Outbox::default();
+        let art = Art::new("image/png", vec![1, 2, 3], &[7; 32]).unwrap();
+        o.push_art(art.clone());
+        o.push_art(art.clone());
+        assert!(o.has_work());
+        let (body, batch) = o.payload(1, 0);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((batch.art, v["art"].as_array().map(Vec::len)), (1, Some(1)));
+        assert_eq!(v["art"][0]["type"], "image/png");
+        o.sent(batch);
+        assert!(!o.has_work());
+        o.push_art(art);
+        assert!(!o.has_work(), "the server has it already");
     }
 
     #[test]

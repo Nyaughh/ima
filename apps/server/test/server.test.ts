@@ -398,3 +398,59 @@ test("a network address is kept only as a mark that needs the server's secret", 
   assert.notEqual(mark, addressMark("203.0.113.5", "secret two"));
   assert.equal((await db.query(`SELECT to_regclass('signups') AS old`)).rows[0]!.old, null, "the old table of plain hashes is gone");
 });
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+const PNG_ID = createHash("sha256").update(PNG).digest("hex").slice(0, 32);
+const pngArt = { id: PNG_ID, type: "image/png", data: PNG.toString("base64") };
+
+test("a picture sent once shows with its session, in now.json, as a file and inside the card", async () => {
+  const s = server();
+  await s.register();
+  // The session names a picture the server does not have yet: no address.
+  await s.sync([song({ art: PNG_ID })], ["song-0001"]);
+  let now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.activities[0]!.art, null);
+
+  await s.sync([], ["song-0001"], { art: [pngArt] });
+  now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  const address = `http://ima.test/u/aarin/art/${PNG_ID}.png`;
+  assert.equal(now.activities[0]!.art, address);
+
+  const file = await s.call("GET", `/u/aarin/art/${PNG_ID}.png`);
+  assert.equal(file.status, 200);
+  assert.equal(file.headers.get("content-type"), "image/png");
+  assert.match(file.headers.get("cache-control") ?? "", /immutable/);
+  assert.equal((await s.call("GET", `/u/someone/art/${PNG_ID}.png`)).status, 404);
+
+  const card = (await s.call("GET", "/u/aarin/card.svg")).body as string;
+  assert.ok(card.includes(`href="data:image/png;base64,${PNG.toString("base64")}"`));
+  const compact = (await s.call("GET", "/u/aarin/card.svg?layout=compact")).body as string;
+  assert.ok(compact.includes("data:image/png;base64,"));
+  const plain = (await s.call("GET", "/u/aarin/card.svg?art=0")).body as string;
+  assert.ok(!plain.includes("<image"));
+
+  // A later sync that names no picture keeps the one it had.
+  await s.sync([song()], ["song-0001"]);
+  now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.activities[0]!.art, address);
+
+  // Deleting the name deletes its pictures.
+  await s.call("POST", "/v1/forget", {}, KEY);
+  assert.equal((await s.call("GET", `/u/aarin/art/${PNG_ID}.png`)).status, 404);
+});
+
+test("a picture that is not what it says is not kept", async () => {
+  const s = server();
+  await s.register();
+  const wrongName = { ...pngArt, id: "0".repeat(32) };
+  const notPng = { ...pngArt, type: "image/jpeg" };
+  const svgInDisguise = { id: createHash("sha256").update("<svg/>").digest("hex").slice(0, 32), type: "image/png", data: Buffer.from("<svg/>").toString("base64") };
+  const tooBig = (() => {
+    const bytes = Buffer.concat([PNG, Buffer.alloc(17 * 1024)]);
+    return { id: createHash("sha256").update(bytes).digest("hex").slice(0, 32), type: "image/png", data: bytes.toString("base64") };
+  })();
+  assert.equal((await s.sync([song({ art: PNG_ID })], ["song-0001"], { art: [wrongName, notPng, svgInDisguise, tooBig] })).status, 200);
+  for (const p of [wrongName, notPng, svgInDisguise, tooBig]) assert.equal((await s.call("GET", `/u/aarin/art/${p.id}.png`)).status, 404);
+  const now = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.equal(now.activities[0]!.art, null);
+  assert.equal((await s.sync([], [], { art: Array(7).fill(pngArt) })).status, 413);
+});

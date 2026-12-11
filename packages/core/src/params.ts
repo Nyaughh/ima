@@ -17,6 +17,8 @@ export interface DisplayOptions {
   max: number;
   range: Range;
   width: number;
+  /** App icons and track covers in place of the line icons; `art=0` turns them off. */
+  pictures: boolean;
 }
 
 export type Params = Record<string, string | undefined>;
@@ -32,7 +34,7 @@ export function displayOptions(q: Params): DisplayOptions {
     .filter((s): s is Category => (CATEGORIES as readonly string[]).includes(s));
   const max = /^\d$/.test(q.max ?? "") ? Math.max(1, Number(q.max)) : layout === "today" ? 5 : 3;
   const width = /^\d{3}$/.test(q.width ?? "") ? Math.min(600, Math.max(260, Number(q.width))) : 460;
-  return { layout, title: String(q.title ?? "").slice(0, 60), hideTitle: flag(q.hide_title), hide, max, range, width };
+  return { layout, title: String(q.title ?? "").slice(0, 60), hideTitle: flag(q.hide_title), hide, max, range, width, pictures: q.art !== "0" && q.art !== "false" };
 }
 
 const ORDER: Record<Category, number> = { game: 0, music: 1, app: 2 };

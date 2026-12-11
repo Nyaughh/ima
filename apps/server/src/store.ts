@@ -20,6 +20,29 @@ const MAX_OPEN = 16;
 /** Offline devices may replay this far back; anything older is dropped. */
 const MAX_REPLAY_MS = 14 * DAY;
 
+// Pictures: an app's icon or a track's cover, small, sent once by the device
+// and named by the first 32 hex digits of their SHA-256, so the same picture
+// is kept once and its name can be checked.
+const MAX_ART_PER_SYNC = 6;
+const MAX_ART_BYTES = 16 * 1024;
+const MAX_ART_PER_USER = 1000;
+/** A picture no session has used for this long is deleted. */
+const ART_KEPT_MS = 30 * DAY;
+const ART_ID = /^[0-9a-f]{32}$/;
+const ART_TYPES: Record<string, number[]> = { "image/png": [0x89, 0x50, 0x4e, 0x47], "image/jpeg": [0xff, 0xd8, 0xff] };
+export const artId = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex").slice(0, 32);
+
+/** A picture as a device sent it, checked; null if it is not one we keep. */
+function picture(raw: unknown): { id: string; type: string; data: string } | null {
+  const p = (raw ?? {}) as Record<string, unknown>;
+  const type = String(p.type ?? "");
+  const magic = ART_TYPES[type];
+  if (!magic || typeof p.data !== "string" || p.data.length > (MAX_ART_BYTES * 4) / 3 + 4) return null;
+  const bytes = Buffer.from(p.data, "base64");
+  if (!bytes.length || bytes.length > MAX_ART_BYTES || !magic.every((b, i) => bytes[i] === b) || p.id !== artId(bytes)) return null;
+  return { id: p.id, type, data: bytes.toString("base64") };
+}
+
 const sha256 = (s: string) => createHash("sha256").update(s).digest();
 export const hashKey = (key: string) => sha256(key).toString("hex");
 export const sameSecret = (a: string, b: string) => timingSafeEqual(sha256(a), sha256(b));
@@ -170,6 +193,7 @@ export async function forget(db: Db, device: Device): Promise<{ handle: string }
     { sql: `DELETE FROM sessions WHERE user_id = $1`, args: [id] },
     { sql: `DELETE FROM pairings WHERE user_id = $1`, args: [id] },
     { sql: `DELETE FROM devices WHERE user_id = $1`, args: [id] },
+    { sql: `DELETE FROM art WHERE user_id = $1`, args: [id] },
     { sql: `DELETE FROM users WHERE id = $1`, args: [id] },
   ]);
   return { handle: device.handle };
@@ -198,7 +222,8 @@ export async function applySync(db: Db, device: Device, body: unknown, now: numb
   if (b.v !== 1 || !Number.isFinite(sent)) throw new HttpError(400, "not a sync message this server understands");
   const sessions = Array.isArray(b.sessions) ? b.sessions : [];
   const open = Array.isArray(b.open) ? b.open.filter((id): id is string => typeof id === "string" && ID.test(id)) : [];
-  if (sessions.length > MAX_SESSIONS_PER_SYNC || open.length > MAX_OPEN) throw new HttpError(413, "too much in one sync");
+  const uploads = Array.isArray(b.art) ? b.art : [];
+  if (sessions.length > MAX_SESSIONS_PER_SYNC || open.length > MAX_OPEN || uploads.length > MAX_ART_PER_SYNC) throw new HttpError(413, "too much in one sync");
 
   // Times are the device's; shifting by the difference between its clock and
   // ours keeps history right even when the device's clock is wrong.
@@ -222,11 +247,33 @@ export async function applySync(db: Db, device: Device, body: unknown, now: numb
       dropped++;
       continue;
     }
+    const art = typeof s.art === "string" && ART_ID.test(s.art) ? s.art : null;
     stmts.push({
-      sql: `INSERT INTO sessions (device_id, id, user_id, category, app, name, title, detail, started_at, ended_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            ON CONFLICT (device_id, id) DO UPDATE SET name = excluded.name, title = excluded.title, detail = excluded.detail, ended_at = excluded.ended_at`,
-      args: [device.id, id, device.userId, category, app, name, text(s.title, 200), text(s.detail, 200), Math.round(start), end === null ? null : Math.round(end)],
+      sql: `INSERT INTO sessions (device_id, id, user_id, category, app, name, title, detail, started_at, ended_at, art)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            ON CONFLICT (device_id, id) DO UPDATE SET name = excluded.name, title = excluded.title, detail = excluded.detail, ended_at = excluded.ended_at,
+              art = COALESCE(excluded.art, sessions.art)`,
+      args: [device.id, id, device.userId, category, app, name, text(s.title, 200), text(s.detail, 200), Math.round(start), end === null ? null : Math.round(end), art],
+    });
+  }
+
+  let pictures = 0;
+  for (const raw of uploads) {
+    const p = picture(raw);
+    if (!p) continue;
+    pictures++;
+    stmts.push({
+      sql: `INSERT INTO art (user_id, id, type, data, at) SELECT $1::bigint, $2::text, $3::text, $4::text, $5::bigint
+            WHERE (SELECT COUNT(*) FROM art WHERE user_id = $1) < ${MAX_ART_PER_USER}
+            ON CONFLICT (user_id, id) DO UPDATE SET at = excluded.at`,
+      args: [device.userId, p.id, p.type, p.data, now],
+    });
+  }
+  if (pictures) {
+    stmts.push({
+      sql: `DELETE FROM art a WHERE a.user_id = $1 AND a.at < $2
+            AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = $1 AND s.art = a.id AND (s.ended_at IS NULL OR s.ended_at > $2))`,
+      args: [device.userId, now - ART_KEPT_MS],
     });
   }
 
@@ -271,7 +318,13 @@ function toUser(row: Row | undefined): UserRow | null {
   return { id: Number(row.id), handle: String(row.handle), publicHistory: row.public_history === true, utcOffset: Number(row.utc_offset), lastSeen: Number(row.last_seen) || null };
 }
 
-function toActivity(row: Row, end: number | null): Activity {
+/** Where a session's picture is served, if the server has it. */
+function artUrl(row: Row, base: string, handle: string): string | null {
+  if (row.art == null) return null;
+  return `${base}/u/${handle}/art/${String(row.art)}.${row.art_type === "image/png" ? "png" : "jpg"}`;
+}
+
+function toActivity(row: Row, end: number | null, base: string, handle: string): Activity {
   return {
     id: String(row.id),
     category: String(row.category) as Category,
@@ -282,6 +335,7 @@ function toActivity(row: Row, end: number | null): Activity {
     start: Number(row.started_at),
     end,
     platform: String(row.platform),
+    art: artUrl(row, base, handle),
   };
 }
 
@@ -291,13 +345,14 @@ export async function getUser(db: Db, handle: string): Promise<UserRow | null> {
 }
 
 /** What the person is doing now: open sessions on devices that are still checking in. */
-export async function getNow(db: Db, handle: string, now: number): Promise<NowResponse | null> {
+/** `base` is the origin picture addresses start with. */
+export async function getNow(db: Db, handle: string, now: number, base = ""): Promise<NowResponse | null> {
   if (!HANDLE.test(handle)) return null;
   const [users, live] = await db.batch([
     { sql: USER_SQL, args: [handle] },
     {
-      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform
-            FROM sessions s JOIN devices d ON d.id = s.device_id
+      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform, a.id AS art, a.type AS art_type
+            FROM sessions s JOIN devices d ON d.id = s.device_id LEFT JOIN art a ON a.user_id = s.user_id AND a.id = s.art
             WHERE s.user_id = (SELECT id FROM users WHERE handle = $1) AND s.ended_at IS NULL AND d.last_seen > $2
             ORDER BY s.started_at DESC, s.id LIMIT 12`,
       args: [handle, now - LIVE_WINDOW_MS],
@@ -305,7 +360,7 @@ export async function getNow(db: Db, handle: string, now: number): Promise<NowRe
   ]);
   const user = toUser(users!.rows[0]);
   if (!user) return null;
-  const activities = live!.rows.map((row) => toActivity(row, null));
+  const activities = live!.rows.map((row) => toActivity(row, null, base, user.handle));
   return { handle: user.handle, online: activities.length > 0, lastSeen: user.lastSeen, at: now, activities };
 }
 
@@ -321,7 +376,7 @@ export function rangeStart(range: Range, utcOffsetMinutes: number, now: number):
  * device runs to now; one whose device went quiet ends when it was last seen.
  * Only the part of a session inside the range is counted.
  */
-export async function getHistory(db: Db, user: UserRow, range: Range, now: number, limit = 50): Promise<HistoryResponse> {
+export async function getHistory(db: Db, user: UserRow, range: Range, now: number, limit = 50, base = ""): Promise<HistoryResponse> {
   const from = rangeStart(range, user.utcOffset, now);
   // The casts tell Postgres these are 64-bit: left to guess from "$2 - 172800000"
   // it picks a 32-bit integer, which a time in milliseconds does not fit.
@@ -341,9 +396,9 @@ export async function getHistory(db: Db, user: UserRow, range: Range, now: numbe
       args,
     },
     {
-      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform,
+      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform, a.id AS art, a.type AS art_type,
               CASE WHEN s.ended_at IS NULL AND d.last_seen > ${FRESH} THEN NULL ELSE ${end} END AS ended
-            FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
+            FROM sessions s JOIN devices d ON d.id = s.device_id LEFT JOIN art a ON a.user_id = s.user_id AND a.id = s.art WHERE ${where}
             ORDER BY s.started_at DESC, s.id LIMIT ${Math.max(1, Math.min(200, Math.floor(limit)))}`,
       args,
     },
@@ -364,6 +419,37 @@ export async function getHistory(db: Db, user: UserRow, range: Range, now: numbe
     totalMs: screen || (byCategory.music ?? 0),
     byCategory,
     apps,
-    sessions: recent!.rows.map((row) => toActivity(row, row.ended == null ? null : Number(row.ended))),
+    sessions: recent!.rows.map((row) => toActivity(row, row.ended == null ? null : Number(row.ended), base, user.handle)),
   };
+}
+
+// --- Pictures ---------------------------------------------------------------
+
+/** One picture, by the name in its address. */
+export async function getArt(db: Db, handle: string, id: string): Promise<{ type: string; bytes: Buffer } | null> {
+  if (!HANDLE.test(handle) || !ART_ID.test(id)) return null;
+  const res = await db.query(`SELECT a.type, a.data FROM art a JOIN users u ON u.id = a.user_id WHERE u.handle = $1 AND a.id = $2`, [handle, id]);
+  const row = res.rows[0];
+  return row ? { type: String(row.type), bytes: Buffer.from(String(row.data), "base64") } : null;
+}
+
+/**
+ * The pictures of these activities as data addresses, keyed by their address,
+ * for a card: an SVG shown as an image may not load anything from elsewhere.
+ */
+export async function artData(db: Db, handle: string, activities: Activity[]): Promise<Record<string, string>> {
+  const wanted = new Map<string, string>();
+  for (const a of activities) {
+    const id = a.art?.match(/\/art\/([0-9a-f]{32})\.\w+$/)?.[1];
+    if (id && a.art) wanted.set(id, a.art);
+  }
+  if (!wanted.size || !HANDLE.test(handle)) return {};
+  const ids = [...wanted.keys()];
+  const res = await db.query(
+    `SELECT a.id, a.type, a.data FROM art a JOIN users u ON u.id = a.user_id WHERE u.handle = $1 AND a.id IN (${ids.map((_, i) => `$${i + 2}`).join(",")})`,
+    [handle, ...ids],
+  );
+  const out: Record<string, string> = {};
+  for (const row of res.rows) out[wanted.get(String(row.id))!] = `data:${String(row.type)};base64,${String(row.data)}`;
+  return out;
 }

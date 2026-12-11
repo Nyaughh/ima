@@ -46,9 +46,12 @@ A session is one stretch of one thing: an app in front, a game, a track. Its id 
       "title": "Plastic Love", "detail": "Mariya Takeuchi", "start": 1765432000000, "end": null }
   ],
   "open": ["…"],
-  "settings": { "public_history": false }
+  "settings": { "public_history": false },
+  "art": [{ "id": "…", "type": "image/jpeg", "data": "<base64>" }]
 }
 ```
+
+- **Pictures**: a session may name a picture with `"art": "<id>"`, where the id is the first 32 hex digits of the picture's SHA-256. The picture itself (PNG or JPEG, at most 16 kB, six per request) goes once in `art`; the server checks the type, the size and that the id matches, and keeps at most 1000 per name.
 
 - **Upserts keyed by `(device, id)`**, so resending after a failure or replaying an offline queue is harmless.
 - **`open`** lists what the device still considers live. Anything else the server has open for that device is closed at the device's last check-in, which heals a lost "ended" message.

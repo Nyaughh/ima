@@ -101,6 +101,16 @@ const SCHEMA = [
     at BIGINT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS signup_marks_mark ON signup_marks(mark, at)`,
+  // A session's picture: an app icon or a track cover, by its name in `art`.
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS art TEXT`,
+  `CREATE TABLE IF NOT EXISTS art (
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    data TEXT NOT NULL,
+    at BIGINT NOT NULL,
+    PRIMARY KEY (user_id, id)
+  )`,
   // Short-lived, single-use codes for adding a device to a handle.
   `CREATE TABLE IF NOT EXISTS pairings (
     code_hash TEXT PRIMARY KEY,

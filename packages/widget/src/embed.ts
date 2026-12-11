@@ -5,7 +5,7 @@
 //   <ima-now user="you" theme="cute" layout="compact"></ima-now>
 
 import { createClient, ImaError } from "@ima/client";
-import { awayLine, describe, displayOptions, duration, iconSvg, RANGE_TITLES, visible, type DisplayOptions, type HistoryResponse, type IconName, type NowResponse, type Params } from "@ima/core";
+import { awayLine, describe, displayOptions, duration, iconSvg, RANGE_TITLES, visible, type Activity, type DisplayOptions, type HistoryResponse, type IconName, type NowResponse, type Params } from "@ima/core";
 import { resolveTheme, THEME_PARAMS } from "@ima/themes";
 
 const script = document.currentScript as HTMLScriptElement | null;
@@ -19,6 +19,10 @@ const CSS = `
 .h span{font-weight:400}
 .r{display:flex;gap:8px;margin-top:9px}
 .r svg{flex:none;margin-top:2px;color:var(--accent)}
+.r.b{align-items:center;gap:12px}
+.r.b svg{width:32px;margin:0}
+img.p{flex:none;width:32px;height:32px;border-radius:5px;object-fit:cover}
+.o img.p{width:24px;height:24px;border-radius:4px}
 .r div{min-width:0}
 .l,.m,.x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .l{font-weight:600;font-size:15px}
@@ -49,6 +53,16 @@ function icon(name: IconName): Element {
   return holder.firstElementChild!;
 }
 
+/** The app's icon or the track's cover, when there is one and pictures are on. */
+function picture(a: Activity, o: DisplayOptions): HTMLImageElement | null {
+  if (!o.pictures || !a.art || !/^https?:\/\//.test(a.art)) return null;
+  const img = el("img", "p");
+  img.src = a.art;
+  img.alt = "";
+  img.decoding = "async";
+  return img;
+}
+
 function heading(text: string, aside = ""): HTMLElement {
   const h = el("div", "h", text);
   if (aside) h.append(el("span", "m", aside));
@@ -65,7 +79,7 @@ function drawNow(data: NowResponse, o: DisplayOptions): HTMLElement {
     const line = el("p");
     if (a) {
       const d = describe(a, now);
-      box.append(icon(d.icon));
+      box.append(picture(a, o) ?? icon(d.icon));
       line.append(`${d.verb} `, el("b", "", d.primary), d.secondary ? ` · ${d.secondary}` : "");
     } else {
       const away = awayLine(data.lastSeen, now);
@@ -83,12 +97,14 @@ function drawNow(data: NowResponse, o: DisplayOptions): HTMLElement {
     const away = awayLine(data.lastSeen, now);
     if (away) box.append(el("div", "m", away));
   }
+  // With any picture, every row gets a 32 px square, so the text lines up.
+  const big = rows.some((a) => picture(a, o));
   for (const a of rows) {
     const d = describe(a, now);
-    const row = el("div", "r");
+    const row = el("div", big ? "r b" : "r");
     const text = el("div");
     text.append(el("div", "l", d.primary), el("div", "m", d.secondary));
-    row.append(icon(d.icon), text);
+    row.append(picture(a, o) ?? icon(d.icon), text);
     box.append(row);
   }
   return box;

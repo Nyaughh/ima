@@ -3,12 +3,12 @@
 // Vercel Function.
 
 import { compactCard, messageCard, nowCard, todayCard } from "@ima/card";
-import { displayOptions, RANGES, type Params, type Range } from "@ima/core";
+import { displayOptions, RANGES, visible, type Params, type Range } from "@ima/core";
 import { resolveTheme } from "@ima/themes";
 import { migrate, type Db } from "./db.ts";
 import { exampleNow, homePage, type ReleaseInfo } from "./home.ts";
 import { profilePage, widgetPage } from "./pages.ts";
-import { applySync, createPairing, deviceByKey, forget, getHistory, getNow, getUser, HttpError, register, type Device, type SignupGate } from "./store.ts";
+import { applySync, artData, createPairing, deviceByKey, forget, getArt, getHistory, getNow, getUser, HttpError, register, type Device, type SignupGate } from "./store.ts";
 
 export interface Env {
   db: Db;
@@ -33,7 +33,8 @@ const svg = (body: string, cache: string) =>
     headers: {
       "Content-Type": "image/svg+xml; charset=utf-8",
       "Cache-Control": cache,
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+      // Pictures are inside the card as data: addresses; nothing is loaded from elsewhere.
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
       "X-Content-Type-Options": "nosniff",
     },
   });
@@ -152,6 +153,16 @@ async function route(req: Request, env: Env, tried: ReturnType<typeof tryLimiter
   if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
 
 
+  // A picture never changes under its name, so it may be kept for good.
+  const art = /^\/u\/([^/]+)\/art\/([0-9a-f]{32})\.(?:png|jpg)$/.exec(path);
+  if (art) {
+    const found = await getArt(db, decodeURIComponent(art[1]!).toLowerCase(), art[2]!);
+    if (!found) throw new HttpError(404, "no such picture");
+    return new Response(new Uint8Array(found.bytes), {
+      headers: { "Content-Type": found.type, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", ...CORS },
+    });
+  }
+
   const match = /^\/u\/([^/]+)(?:\/([\w.]+))?$/.exec(path);
   if (!match) throw new HttpError(404, "not found");
   const handle = decodeURIComponent(match[1]!).toLowerCase();
@@ -159,7 +170,7 @@ async function route(req: Request, env: Env, tried: ReturnType<typeof tryLimiter
   const q: Params = Object.fromEntries(url.searchParams);
 
   if (what === "now.json") {
-    const data = await getNow(db, handle, now);
+    const data = await getNow(db, handle, now, url.origin);
     if (!data) throw new HttpError(404, "no one here by that name");
     return json(data, 200, { "Cache-Control": cdn(5, 10) });
   }
@@ -169,7 +180,7 @@ async function route(req: Request, env: Env, tried: ReturnType<typeof tryLimiter
     if (!user) throw new HttpError(404, "no one here by that name");
     if (!user.publicHistory && (await signedIn(req, db))?.userId !== user.id) throw new HttpError(403, "this history is private");
     const range = (RANGES as readonly string[]).includes(q.range ?? "") ? (q.range as Range) : "today";
-    const data = await getHistory(db, user, range, now, Number(q.limit) || 50);
+    const data = await getHistory(db, user, range, now, Number(q.limit) || 50, url.origin);
     return json(data, 200, { "Cache-Control": user.publicHistory ? cdn(30, 60) : "private, no-store", Vary: "Authorization" });
   }
 
@@ -183,9 +194,10 @@ async function route(req: Request, env: Env, tried: ReturnType<typeof tryLimiter
       if (!user.publicHistory) return svg(messageCard(t, "Private", "this history is not shared", o.width), cdn(60, 0));
       return svg(todayCard(await getHistory(db, user, o.range, now, 1), t, o), cdn(120, 600));
     }
-    const data = await getNow(db, handle, now);
+    const data = await getNow(db, handle, now, url.origin);
     if (!data) return svg(messageCard(t, "Unavailable", "no one here by that name", o.width), cdn(60, 0));
-    return svg(o.layout === "compact" ? compactCard(data, t, o) : nowCard(data, t, o), cdn(15, 60));
+    const pictures = o.pictures ? await artData(db, handle, visible(data.activities, o)) : {};
+    return svg(o.layout === "compact" ? compactCard(data, t, o, pictures) : nowCard(data, t, o, pictures), cdn(15, 60));
   }
 
   if (what === "widget") return html(widgetPage(handle, q), true);
