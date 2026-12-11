@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "ima-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.2.17",
  "native-tls",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "ima-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "embed-manifest",
  "ima-core",
