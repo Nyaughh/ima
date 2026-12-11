@@ -37,6 +37,21 @@ class SyncTest {
   }
 
   @Test
+  fun `what went wrong is said in plain words`() {
+    fun claim(server: Transport) = register(server, "https://ima.test", "aarin", "key", "phone", "android", null, null)
+    val joined = claim { _, _, _ -> Reply(200, """{"ok":true,"handle":"aarin","created":false,"publicHistory":true}""") }.getOrThrow()
+    assertEquals(false to true, joined.created to joined.publicHistory)
+    assertEquals("that name is taken", claim { _, _, _ -> Reply(409, """{"error":"that name is taken"}""") }.exceptionOrNull()?.message)
+    // Not something the person did: no status code, no server wording.
+    assertEquals(TROUBLE, claim { _, _, _ -> Reply(503, """{"error":"this server has no database yet"}""") }.exceptionOrNull()?.message)
+    assertEquals(OFFLINE, claim { _, _, _ -> throw IOException("dns error") }.exceptionOrNull()?.message)
+    assertEquals(OFFLINE, pairingCode({ _, _, _ -> throw IOException("timed out") }, "https://ima.test", "key").exceptionOrNull()?.message)
+
+    assertEquals("That name is taken.", sentence("that name is taken"))
+    assertEquals("Could not reach ima. Check your internet connection and try again.", sentence(OFFLINE))
+    assertEquals("That code is wrong or has expired. Get a new one on your other device.", sentence("that code is wrong or has expired; get a new one on your other device"))
+  }
+  @Test
   fun `a setting is sent once`() {
     val o = Outbox()
     o.setPublicHistory(true)

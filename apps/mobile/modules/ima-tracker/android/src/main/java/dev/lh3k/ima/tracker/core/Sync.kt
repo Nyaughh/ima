@@ -52,35 +52,56 @@ private fun errorText(reply: Reply): String =
 
 private fun url(server: String, path: String) = server.trimEnd('/') + path
 
+// What a person is told when the request never arrived, and when the server
+// could not deal with it. Neither is something they did wrong.
+const val OFFLINE = "could not reach ima; check your internet connection and try again"
+const val TROUBLE = "ima is having trouble right now; try again in a few minutes"
+
+/** A reason from the server or from above, as sentences to show a person. */
+fun sentence(reason: String): String {
+  val text = reason.split("; ").filter { it.isNotEmpty() }.joinToString(". ") { it.replaceFirstChar(Char::uppercase) }
+  return if (text.endsWith('.') || text.endsWith('?') || text.endsWith('!')) text else "$text."
+}
+
+/** Sends one request whose failure a person will read. */
+private fun ask(transport: Transport, address: String, bearer: String?, body: String): Result<String> {
+  val reply = try {
+    transport.post(address, bearer, body)
+  } catch (e: Exception) {
+    return Result.failure(Exception(OFFLINE))
+  }
+  return when {
+    reply.status == 200 -> Result.success(reply.body)
+    reply.status >= 500 -> Result.failure(Exception(TROUBLE))
+    else -> Result.failure(Exception(errorText(reply)))
+  }
+}
+
+/** [created]: the handle is new, not one this device joined. [publicHistory]: the handle's sharing choice. */
+class Registered(val created: Boolean, val publicHistory: Boolean)
+
 /**
  * Claims a handle, or adds this device to one, with a key made on the device.
  * `invite` is for a new handle on a server that asks for one; `pair` is a code
- * from a device already on the handle. Returns null, or why it failed.
+ * from a device already on the handle.
  */
-fun register(transport: Transport, server: String, handle: String, key: String, device: String, platform: String, invite: String?, pair: String?): String? {
+fun register(transport: Transport, server: String, handle: String, key: String, device: String, platform: String, invite: String?, pair: String?): Result<Registered> {
   val body = JSONObject()
     .put("handle", handle)
     .put("key", key)
     .put("device", JSONObject().put("name", device).put("platform", platform))
     .put("invite", invite ?: JSONObject.NULL)
     .put("pair", pair ?: JSONObject.NULL)
-  val reply = try {
-    transport.post(url(server, "/v1/register"), null, body.toString())
-  } catch (e: Exception) {
-    return "could not reach the server"
+  return ask(transport, url(server, "/v1/register"), null, body.toString()).map { text ->
+    val reply = runCatching { JSONObject(text) }.getOrNull()
+    Registered(reply?.optBoolean("created") ?: false, reply?.optBoolean("publicHistory") ?: false)
   }
-  return if (reply.status == 200) null else errorText(reply)
 }
 
 /** Asks the server for a short-lived code that lets one more device join this device's handle. */
 fun pairingCode(transport: Transport, server: String, key: String): Result<String> {
-  val reply = try {
-    transport.post(url(server, "/v1/pair"), key, "{}")
-  } catch (e: Exception) {
-    return Result.failure(Exception("could not reach the server"))
-  }
-  if (reply.status != 200) return Result.failure(Exception(errorText(reply)))
-  val code = runCatching { JSONObject(reply.body).optString("code") }.getOrNull()
+  val text = ask(transport, url(server, "/v1/pair"), key, "{}").getOrElse { return Result.failure(it) }
+  val code = runCatching { JSONObject(text).optString("code") }.getOrNull()
   return if (code.isNullOrEmpty()) Result.failure(Exception("the server sent no code")) else Result.success(code)
 }
 

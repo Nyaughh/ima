@@ -185,16 +185,18 @@ export function homePage({ origin, release, featured }: HomeOptions): string {
 <h2>Install</h2>
 <h3>Windows</h3>
 <ol>
-<li>Download <a href="${DOWNLOAD}/ima.exe">ima.exe</a> and keep it in a folder of its own. It is not signed with a Windows certificate, so if SmartScreen stops it, choose More info, then Run anyway.</li>
-<li>Open a terminal in that folder and claim a handle: <code>.\\ima.exe setup --handle yourname</code></li>
-<li>Run ima.exe. It sits in the tray, where you can turn on Start with Windows.</li>
+<li>Download <a href="${DOWNLOAD}/ima.exe">ima.exe</a> and open it. If Windows stops it with a blue "Windows protected your PC" box, choose More info, then Run anyway.</li>
+<li>Pick a name. Your page is ${host.replace(/^https?:\/\//, "")}/u/ and that name.</li>
 </ol>
+<p>That is all. ima sits next to the clock and starts with Windows. Right-click its icon to pause it or to change what is shared.</p>
 <h3>Android</h3>
 <ol>
 <li>Download <a href="${DOWNLOAD}/ima.apk">ima.apk</a> on the phone and open it. Android asks once to allow installs from your browser.</li>
-<li>Open ima, choose a handle and tap Connect. To add the phone to a handle you already have, choose Add a device in the tray menu and enter the code it shows.</li>
-<li>Allow usage access for apps and games, and notification access for music.</li>
+<li>Pick a name.</li>
+<li>Allow what it asks for. Each screen says what it is for, and you can say not now.</li>
 </ol>
+<h3>A second device</h3>
+<p>On the device that already has ima, choose Add a device: in the menu of the icon next to the clock on Windows, on the main screen on Android. It shows a code. On the new device, open ima, choose "I already use ima on another device" and enter your name and the code.</p>
 <h3>Updates</h3>
 <p>Both apps update themselves. The Windows tracker looks once a day and only replaces itself with a download that carries the project's signature. The Android app downloads the new version and asks you to confirm it; from Android 12 on, later updates install on their own. Update automatically turns this off in either app.</p>
 </section>
@@ -214,7 +216,7 @@ ${host}/u/${handle}/history.json?range=week</code></pre>
 
 <section>
 <h2>Host your own</h2>
-<p>The server is one request handler on Postgres. Run it on your own machine or on Vercel, then point the apps at it: <code>--server</code> on Windows, the server address field on Android. The <a href="${REPO}#run-it">README</a> has the steps.</p>
+<p>The server is one request handler on Postgres. Run it on your own machine or on Vercel, then point the apps at it: a line in <code>config.json</code> on Windows, Use another server on Android. The <a href="${REPO}#run-it">README</a> has the steps.</p>
 </section>
 </main>
 

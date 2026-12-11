@@ -36,7 +36,7 @@ export type InstalledApp = { id: string; name: string };
 declare class ImaTrackerModule extends NativeModule<{ onChange: () => void }> {
   getState(): string;
   setConfig(json: string): void;
-  connect(server: string, handle: string, device: string, code: string): Promise<void>;
+  connect(server: string, handle: string, invite: string, pair: string): Promise<boolean>;
   pairingCode(): Promise<string>;
   update(): Promise<void>;
   disconnect(): void;
@@ -64,7 +64,8 @@ export const tracker = {
     return s;
   },
   setConfig: (config: Config) => native.setConfig(JSON.stringify(config)),
-  connect: (server: string, handle: string, device: string, code: string) => plain(native.connect(server, handle, device, code)),
+  /** Claims a name, or joins one with a code from another device. Answers whether the name is new. */
+  connect: (server: string, handle: string, codes: { invite?: string; pair?: string } = {}) => plain(native.connect(server, handle, codes.invite ?? '', codes.pair ?? '')),
   pairingCode: () => plain(native.pairingCode()),
   /** Looks for a newer release and installs it; Android may ask to confirm. */
   update: () => plain(native.update()),

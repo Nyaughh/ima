@@ -165,8 +165,11 @@ test("a pairing code adds one device, once, and only for a while", async () => {
 
   const phone = { name: "phone", platform: "android" };
   assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: phone, pair: "AAAA-AAAA" })).status, 409);
-  // Typed in lower case without the dash still works.
-  assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: phone, pair: first.code.toLowerCase().replace("-", "") })).status, 200);
+  // Typed in lower case without the dash still works. The reply says what the name already shares.
+  await s.sync([], [], { settings: { public_history: true } });
+  const joined = await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: phone, pair: first.code.toLowerCase().replace("-", "") });
+  assert.equal(joined.status, 200);
+  assert.deepEqual(joined.body, { ok: true, handle: "aarin", created: false, publicHistory: true });
   assert.equal((await s.sync([], [], {}, OTHER_KEY)).status, 200);
   assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: "t".repeat(48), device: phone, pair: first.code })).status, 409, "a code works once");
 
@@ -213,6 +216,9 @@ test("the home page shows the newest release and an example card, with or withou
   assert.equal(home.status, 200);
   assert.match(home.body as string, /Version 1\.2\.3 · Windows 10 or 11, 0\.8 MB · Android 7 or newer, 36 MB/);
   assert.match(home.body as string, /releases\/latest\/download\/ima\.exe/);
+  // The install steps are for people who do not use a terminal.
+  assert.match(home.body as string, /Pick a name/);
+  assert.doesNotMatch(home.body as string, /terminal|setup --/);
   assert.match(home.body as string, /http:\/\/ima\.test\/u\/you\/card\.svg/);
   assert.match(home.body as string, /src="\/example\.svg\?theme=cute"/);
 

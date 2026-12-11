@@ -8,19 +8,17 @@ Shows what you are doing right now (the app in front, what is playing, the game 
 
 ## Install
 
-**Windows.** Download [ima.exe](https://github.com/Nyaughh/ima/releases/latest/download/ima.exe) and keep it in a folder of its own. In a terminal in that folder:
+No terminal, no account, nothing to configure.
 
-```
-.\ima.exe setup --handle yourname
-.\ima.exe
-```
+**Windows.** Download [ima.exe](https://github.com/Nyaughh/ima/releases/latest/download/ima.exe) and open it. Pick a name. That is all: ima sits next to the clock and starts with Windows, and your page is `ima.lh3k.dev/u/` and that name. Right-click the icon to pause it or to change what is shared.
 
-`setup` claims the handle and stores a key the device made for itself in Windows Credential Manager. Running `ima.exe` with no arguments puts the tracker in the tray. The program is not signed with a Windows certificate, so SmartScreen may ask once: More info, then Run anyway.
+The program is not signed with a Windows certificate, so the first time Windows may stop it with a blue "Windows protected your PC" box: choose More info, then Run anyway.
 
-**Android.** Download [ima.apk](https://github.com/Nyaughh/ima/releases/latest/download/ima.apk) on the phone and open it. Choose a handle and tap Connect; to join a handle you already have, enter the code from "Add a device" on a device that is on it. Then give the two kinds of access the app lists: usage access for apps and games, notification access for music.
+**Android.** Download [ima.apk](https://github.com/Nyaughh/ima/releases/latest/download/ima.apk) on the phone and open it; Android asks once to allow installs from your browser. Pick a name, then allow what the app asks for. Each screen says what the access is for, and you can say not now.
 
-Both apps update themselves; see [Releases and updates](#releases-and-updates).
+**A second device.** On the device that already has ima, choose Add a device (in the menu of the icon next to the clock on Windows, on the main screen on Android). It shows a code. On the new device, open ima, choose "I already use ima on another device" and enter your name and the code.
 
+Both apps update themselves; see [Releases and updates](#releases-and-updates). To work on ima or run your own server, see [Run it](#run-it) and [Host your own](#host-your-own).
 ## Decisions
 
 | Question | Choice | Why |
@@ -38,14 +36,26 @@ Both apps update themselves; see [Releases and updates](#releases-and-updates).
 | Android tracker process | Its own process, apart from the settings screen | What runs all day is then 12 MB instead of the whole React Native app |
 | Android package id | `dev.lh3k.ima` | Follows the domain kofuda is served from |
 | Android game detection | What the app declares to Android, plus the same `games` / `not_games` lists as the desktop | No list of games to maintain; the lists fix the apps that declare it wrongly |
-| Joining from a phone | One box for "pairing or invite code" | The server reads it as whichever applies, so the person does not have to know the difference |
+| Who it is for | People who do not use a terminal: download, open, pick a name | The command line is still there (`ima setup`) for scripts and self-hosters, and nobody has to find it |
+| The word for a handle | "Name" in the apps and on the home page, "handle" in the API and this file | Nobody has to learn a term to pick one |
+| First run on Windows | One small window made of plain Win32 controls, in the home page's colours | A webview would cost more memory than the tracker itself. The window holds everything asked once: the name, what to share, public totals, start with Windows |
+| Before a name is picked | The tracker listens to nothing | Nothing from before the person chose what to share can be sent later |
+| Start with Windows | On unless unticked in the first window; a switch in the tray menu after | Someone who installs a tracker expects it to be running tomorrow |
+| Where ima.exe lives | When start with Windows is on, a copy in `%LOCALAPPDATA%\Programs\ima` is what Windows starts | People open it from Downloads and empty that folder later |
+| Opening ima twice | The running copy shows the first-run window, or a notice saying where its icon is | A tray program that seems to do nothing when opened looks broken |
+| Is a name free? | Asked when the button is pressed, not while typing | One request, one answer in under a second, and no endpoint that lists which names exist |
+| First run on Android | The name, then what to share, then one screen per access with what it is for and a "Not now" | Android sends people to a settings list with no explanation; the explanation has to come first |
+| Joining with a code | Its own choice, "I already use ima on another device", asking for the name and the code | A wrong name can then be said plainly instead of claiming a new one by accident |
+| A joining device and public totals | It takes on what the name already has | The choice belongs to the name, so a second device does not quietly change it |
+| Other servers on Android | Behind "Use another server", with the invite code box | The public server needs neither, so neither is on the first screen |
+| When it fails | Three kinds of message: yours to fix ("that name is taken"), no connection, and "ima is having trouble" for anything the server got wrong | Nobody is shown a status code |
 | pnpm layout | Flat (`nodeLinker: hoisted`) | The Android native build runs out of path length on Windows with pnpm's nested folders |
 | Where updates come from | A `latest.json` on the newest GitHub release, read by the apps directly | No update server to run, and a tracker pointed at a self-hosted backend still gets updates |
 | Trusting a Windows update | An ECDSA P-256 signature over `ima windows <version> <sha256>`, checked with Windows' own crypto against a public key built into the tracker | Someone who gets into the GitHub account still cannot put a program on anyone's computer, and no crypto library is added to the tracker |
 | Trusting an Android update | The hash from the manifest, then Android's own rule that an update carries the installed app's signing key | The platform already enforces it; a second signature would add nothing |
 | Where releases are built | On the maintainer's machine, by `scripts/release.mjs` | The two signing keys never leave that machine: not in the repo, not in CI secrets |
 | Deploy shape | `scripts/build-vercel.mjs` bundles the handler, its packages and the widget into one function | Nothing depends on how a workspace is laid out on the host. The Postgres client is plain JavaScript, so it goes in the same file |
-| Sign-ups on the public instance | Open, up to `IMA_MAX_HANDLES` handles | The downloads use this server by default, so claiming a handle cannot need a code; the cap bounds what a script can do |
+| Sign-ups on the public instance | Open. Five new names a day per network address, thirty tries per ten minutes, a list of names kept back (`admin`, `api`, `www` and the like), and `IMA_MAX_HANDLES` in all | The downloads use this server by default, so picking a name cannot need a code; the limits bound what a script can do without getting in a person's way |
 | Home page | Rendered by the server, no script on it | It stays up without the database, and the version and sizes on it come from the release itself |
 
 ## What is here
@@ -77,16 +87,17 @@ pnpm dev                 # backend on http://localhost:8787, data in apps/server
 pnpm build:desktop       # target/release/ima.exe
 ```
 
-Then, once per device:
+Then open `target\release\ima.exe`; its first-run window is where a name is picked. To have it use your local server, and to keep a development copy apart from an installed one, give it a folder of its own first:
 
 ```
-target\release\ima.exe setup --server http://localhost:8787 --handle yourname
+$env:IMA_HOME = "$PWD\.ima-dev"; $env:IMA_LOG = "1"
+New-Item -ItemType Directory -Force $env:IMA_HOME | Out-Null
+'{ "server": "http://localhost:8787" }' | Set-Content "$env:IMA_HOME\config.json"
 target\release\ima.exe
 ```
 
-Without `--server`, `setup` uses the public instance.
-
-Other commands: `pnpm test` (TypeScript and Rust tests), `pnpm typecheck`, `pnpm build` (widget and tracker). `apps/desktop/dev/tray-menu.ps1` opens the running tracker's tray menu and prints what it shows, for checking the switches without clicking.
+The same from a terminal, for scripts: `ima.exe setup --server http://localhost:8787 --handle yourname`, and `--pair CODE` to join a name. Without `--server` it uses the public instance.
+Other commands: `pnpm test` (TypeScript and Rust tests), `pnpm typecheck`, `pnpm build` (widget and tracker). `apps/desktop/dev/tray-menu.ps1` opens the running tracker's tray menu and prints what it shows, for checking the switches without clicking, and `apps/desktop/dev/setup-window.ps1` does the same for the first-run window: it fills it in, presses its buttons and can save a picture of that window alone.
 
 ### Android
 
@@ -224,11 +235,12 @@ Environment variables, set in the hosting provider and never in the repo:
 | `IMA_INVITE_CODE` | New handles must give this code (`ima setup --invite CODE`) |
 | `IMA_OPEN_SIGNUP=1` | Anyone may claim a handle; `pnpm dev` sets this for local use |
 | `IMA_MAX_HANDLES` | With open sign-ups, stop taking new handles at this many |
+| `IMA_SIGNUPS_PER_ADDRESS` | With open sign-ups, how many new handles one network address may claim in a day. 5 if not set |
 | `IMA_FEATURED_HANDLE` | Whose live card the home page shows, in place of the example card |
 
 With neither `IMA_INVITE_CODE` nor `IMA_OPEN_SIGNUP` set, sign-ups are closed. Without a database the home page and the downloads still work, and everything else answers 503.
 
-Point the apps at your server with `ima setup --server https://your.host --handle yourname` on Windows and the server address field on Android.
+Point the apps at your server: on Android, "Use another server" on the first screen. On Windows, put `{ "server": "https://your.host" }` in `%APPDATA%\ima\config.json` before the first run, or use `ima setup --server https://your.host --handle yourname`.
 
 ## Not done yet
 
@@ -236,7 +248,9 @@ Point the apps at your server with `ima setup --server https://your.host --handl
 - **Updates on Android 12 and newer.** Both updaters were checked against the real 0.1.0 release: a 0.0.9 Windows tracker replaced itself and restarted, and a 0.0.9 Android app on an Android 11 emulator downloaded 0.1.0 and installed it after the two prompts Android 11 shows. Installing without a prompt needs Android 12, which has not been run.
 - **Android, past the emulator.** Checked on an Android 11 emulator only. Not yet run on Android 12 or newer (which is stricter about starting a service in the background) or on a real phone, and no game was installed to see one detected. There is no store listing.
 - **A Windows certificate.** `ima.exe` is not signed for SmartScreen, so Windows warns the first time it runs. Updates are checked with the project's own key, which SmartScreen knows nothing about.
-- **A setup window on Windows.** Claiming a handle is still `ima setup` in a terminal.
+- **The first run, on the public instance.** Picking a name was run from start to finish on Windows and on an Android 11 emulator against a local server. Against ima.lh3k.dev both apps were only seen to say "ima is having trouble right now", because that server has no database yet.
+- **An installer on Windows.** There is no Start menu entry and no uninstaller: ima is one file that copies itself to `%LOCALAPPDATA%\Programs\ima` when start with Windows is on. To remove it, turn off Start with Windows in its menu, choose Quit, and delete that folder.
+- **Choosing another server in the Windows window.** It is a line in `config.json` or the command line.
 - **iOS.** Not started: it cannot be built or run from the Windows machine this was written on, and nothing here is shipped unrun. iOS cannot read other apps' usage in the background; see `docs/PLAN.md` for what an iOS app can do.
 - **macOS and Linux trackers.** `ima-core` is ready for them; each needs its own small platform layer.
 - **Game detection** is a heuristic on Windows (launcher library folders, a short known list, and "*app* is a game" in the menu); on Android it is what the app declares.

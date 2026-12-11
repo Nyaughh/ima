@@ -74,7 +74,7 @@ A category that is off, an excluded app, or a paused tracker produces nothing.
 3. Done: releases on GitHub, built and signed by `scripts/release.mjs`; both apps install new ones by themselves (README, "Releases and updates").
 4. Done: pairing a second device with a code; the Android tracker (see below).
 5. iOS: see below.
-6. macOS and Linux trackers; album art; a setup window on the desktop instead of the `setup` command.
+6. macOS and Linux trackers; album art.
 
 ## The Android tracker
 

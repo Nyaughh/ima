@@ -12,6 +12,7 @@ import dev.lh3k.ima.tracker.core.LINK_NOT_REGISTERED
 import dev.lh3k.ima.tracker.core.configFromJson
 import dev.lh3k.ima.tracker.core.pairingCode
 import dev.lh3k.ima.tracker.core.register
+import dev.lh3k.ima.tracker.core.sentence
 import dev.lh3k.ima.tracker.core.toJson
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
@@ -108,23 +109,26 @@ class ImaTrackerModule : Module() {
       TrackerService.reload(context)
     }
 
-    // Claims a handle or joins one. The key is made here and only its hash
-    // ever reaches the server.
-    AsyncFunction("connect") { server: String, handle: String, device: String, code: String ->
+    // Claims a name or joins one. The key is made here and only its hash ever
+    // reaches the server. `pair` is a code from another device on the name;
+    // `invite` is for a new name on a server that asks for one. Answers
+    // whether the name is new.
+    AsyncFunction("connect") { server: String, handle: String, invite: String, pair: String ->
       val store = Store(context)
       val address = server.trim().trimEnd('/')
       val name = handle.trim().lowercase()
       if (!address.startsWith("https://") && !address.startsWith("http://")) throw CodedException("ERR_SERVER", "The server address starts with https://", null)
       val key = Ids.deviceKey()
-      val given = code.trim().ifEmpty { null }
-      // One box for both kinds of code: the server reads `pair` when the
-      // handle exists and `invite` when it does not.
-      register(Http, address, name, key, device.trim().ifEmpty { Build.MODEL ?: "Android" }, "android", given, given)?.let {
-        throw CodedException("ERR_CONNECT", it.replaceFirstChar(Char::uppercase), null)
+      val code = pair.trim().ifEmpty { null }
+      val done = register(Http, address, name, key, Build.MODEL ?: "Android", "android", invite.trim().ifEmpty { null }, code).getOrElse {
+        throw CodedException("ERR_CONNECT", sentence(it.message ?: "it did not work"), null)
       }
       store.setKey(key)
-      store.save(store.config().copy(server = address, handle = name))
+      val before = store.config()
+      // A phone that joins a name takes on that name's sharing choice.
+      store.save(before.copy(server = address, handle = name, publicHistory = if (code != null) done.publicHistory else before.publicHistory))
       TrackerService.reload(context)
+      done.created
     }
 
     AsyncFunction("update") {
@@ -134,7 +138,7 @@ class ImaTrackerModule : Module() {
     AsyncFunction("pairingCode") {
       val store = Store(context)
       val key = store.key() ?: throw CodedException("ERR_NOT_CONNECTED", "This device is not connected", null)
-      pairingCode(Http, store.config().server, key).getOrElse { throw CodedException("ERR_PAIR", (it.message ?: "It did not work").replaceFirstChar(Char::uppercase), null) }
+      pairingCode(Http, store.config().server, key).getOrElse { throw CodedException("ERR_PAIR", sentence(it.message ?: "it did not work"), null) }
     }
 
     // Forgets the key on this device. The handle and its history stay on the server.

@@ -66,7 +66,7 @@ const RESERVED = new Set(
  * `signedIn` is the device the request authenticated as, if any: adding a
  * device to a handle that exists needs one of that person's keys.
  */
-export async function register(db: Db, body: unknown, signedIn: Device | null, gate: SignupGate, now: number, address?: string): Promise<{ handle: string; created: boolean }> {
+export async function register(db: Db, body: unknown, signedIn: Device | null, gate: SignupGate, now: number, address?: string): Promise<{ handle: string; created: boolean; publicHistory: boolean }> {
   const b = (body ?? {}) as Record<string, unknown>;
   const handle = String(b.handle ?? "").toLowerCase();
   const key = String(b.key ?? "");
@@ -79,11 +79,11 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
   const mine = await deviceByKey(db, key);
   if (mine) {
     // Running setup twice is fine; the same key on someone else's handle is not.
-    if (mine.handle === handle) return { handle, created: false };
+    if (mine.handle === handle) return { handle, created: false, publicHistory: (await getUser(db, handle))?.publicHistory ?? false };
     throw new HttpError(409, "this device is already set up with another name");
   }
 
-  const found = await db.query(`SELECT id, (SELECT COUNT(*) FROM devices WHERE user_id = users.id) AS devices FROM users WHERE handle = $1`, [handle]);
+  const found = await db.query(`SELECT id, public_history, (SELECT COUNT(*) FROM devices WHERE user_id = users.id) AS devices FROM users WHERE handle = $1`, [handle]);
   const user = found.rows[0];
   if (user) {
     // Joining a handle that exists takes one of its keys, or a pairing code
@@ -135,7 +135,8 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     if ((err as { code?: string }).code === "23505") throw new HttpError(409, "that device is already registered");
     throw err;
   }
-  return { handle, created: !user };
+  // A device that joins is told the name's sharing choice, so it does not undo it.
+  return { handle, created: !user, publicHistory: user?.public_history === true };
 }
 
 const PAIRING_MS = 10 * 60_000;

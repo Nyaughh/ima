@@ -56,6 +56,8 @@ export default function App() {
   const s = useMemo(() => styles(c), [c]);
   const state = useTracker();
   const [picking, setPicking] = useState(false);
+  // Set when a name is picked here, so the first-run steps follow; `created` is false when the phone joined a name.
+  const [firstRun, setFirstRun] = useState<{ created: boolean } | null>(null);
 
   useEffect(() => {
     if (!picking) return;
@@ -70,7 +72,9 @@ export default function App() {
     <View style={s.screen}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       {!state.registered ? (
-        <Connect s={s} c={c} state={state} />
+        <Welcome s={s} c={c} state={state} onConnected={(created) => setFirstRun({ created })} />
+      ) : firstRun ? (
+        <FirstRun s={s} c={c} state={state} created={firstRun.created} onDone={() => setFirstRun(null)} />
       ) : picking ? (
         <Exclusions s={s} c={c} config={state.config} onDone={() => setPicking(false)} />
       ) : (
@@ -79,26 +83,35 @@ export default function App() {
     </View>
   );
 }
-
 type Styles = ReturnType<typeof styles>;
 type Shared = { s: Styles; c: Palette };
 
-function Connect({ s, c, state }: Shared & { state: TrackerState }) {
-  const { device } = state;
+const shown = (address: string) => address.replace(/^https?:\/\//, '');
+
+/** The first screen: pick a name, or add this phone to one. */
+function Welcome({ s, c, state, onConnected }: Shared & { state: TrackerState; onConnected: (created: boolean) => void }) {
+  const [joining, setJoining] = useState(false);
+  const [other, setOther] = useState(false);
   const [server, setServer] = useState(PUBLIC_SERVER);
   const [handle, setHandle] = useState('');
-  const [name, setName] = useState(device);
-  const [code, setCode] = useState('');
+  const [pair, setPair] = useState('');
+  const [invite, setInvite] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const ready = /^https?:\/\/\S+$/.test(server.trim()) && HANDLE.test(handle.trim().toLowerCase());
+  const name = handle.trim().toLowerCase();
+  const address = other ? server.trim() : PUBLIC_SERVER;
+  const ready = /^https?:\/\/\S+$/.test(address) && name.length > 0 && (!joining || pair.trim().length > 0);
 
   const connect = async () => {
+    if (!HANDLE.test(name)) {
+      setError('A name is 2 to 24 letters, numbers, dashes or underscores.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      await tracker.connect(server, handle, name, code);
+      onConnected(await tracker.connect(address, name, joining ? { pair } : { invite }));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'It did not work');
     } finally {
@@ -110,33 +123,175 @@ function Connect({ s, c, state }: Shared & { state: TrackerState }) {
   return (
     <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
       <Text style={s.title}>ima</Text>
-      <Text style={s.heading}>Connect</Text>
+      <Text style={s.body}>{joining ? 'Add this phone to a name you already have.' : 'Show what you are doing right now.'}</Text>
+
+      <Text style={s.heading}>{joining ? 'Your name' : 'Pick a name'}</Text>
       <View style={s.group}>
-        <TextInput {...field} value={server} onChangeText={setServer} placeholder="Server address" keyboardType="url" accessibilityLabel="Server address" />
-        <View style={s.line} />
-        <TextInput {...field} value={handle} onChangeText={setHandle} placeholder="Handle" accessibilityLabel="Handle" />
-        <View style={s.line} />
-        <TextInput {...field} value={name} onChangeText={setName} placeholder="Device name" autoCapitalize="words" accessibilityLabel="Device name" />
-        <View style={s.line} />
-        <TextInput {...field} value={code} onChangeText={setCode} placeholder="Pairing or invite code, if you have one" autoCapitalize="characters" accessibilityLabel="Pairing or invite code" />
+        <TextInput {...field} value={handle} onChangeText={setHandle} placeholder="yourname" maxLength={24} accessibilityLabel={joining ? 'Your name' : 'Pick a name'} />
+        {joining ? (
+          <>
+            <View style={s.line} />
+            <TextInput {...field} value={pair} onChangeText={setPair} placeholder="Code from your other device" autoCapitalize="characters" maxLength={12} accessibilityLabel="Code from your other device" />
+          </>
+        ) : null}
+        {other ? (
+          <>
+            <View style={s.line} />
+            <TextInput {...field} value={server} onChangeText={setServer} placeholder="Server address" keyboardType="url" accessibilityLabel="Server address" />
+            {joining ? null : (
+              <>
+                <View style={s.line} />
+                <TextInput {...field} value={invite} onChangeText={setInvite} placeholder="Invite code, if the server asks for one" accessibilityLabel="Invite code" />
+              </>
+            )}
+          </>
+        ) : null}
       </View>
+      <Text style={s.hint}>{joining ? 'On the other device, open ima and choose Add a device.' : `Your page will be ${shown(address)}/u/${HANDLE.test(name) ? name : 'yourname'}`}</Text>
       {error ? <Text style={s.error}>{error}</Text> : null}
       <Pressable style={[s.button, (!ready || busy) && s.off]} disabled={!ready || busy} onPress={connect} accessibilityRole="button">
-        <Text style={s.buttonText}>{busy ? 'Connecting' : 'Connect'}</Text>
+        <Text style={s.buttonText}>{joining ? (busy ? 'Adding' : 'Add this phone') : busy ? 'Setting up' : 'Continue'}</Text>
       </Pressable>
+      <Pressable style={s.below} onPress={() => (setJoining(!joining), setError(''))} hitSlop={12} accessibilityRole="button">
+        <Text style={s.link}>{joining ? 'Pick a new name instead' : 'I already use ima on another device'}</Text>
+      </Pressable>
+      {other ? null : (
+        <Pressable style={s.below} onPress={() => setOther(true)} hitSlop={12} accessibilityRole="button">
+          <Text style={s.value}>Use another server</Text>
+        </Pressable>
+      )}
       <About s={s} c={c} state={state} />
     </ScrollView>
   );
 }
 
+type Access = 'media' | 'usage' | 'notifications';
+
+/** After a name is picked: what to share, then each thing Android has to be asked for, one screen each. */
+function FirstRun({ s, c, state, created, onDone }: Shared & { state: TrackerState; created: boolean; onDone: () => void }) {
+  const { config, access } = state;
+  const [chosen, setChosen] = useState(false);
+  const [later, setLater] = useState<Access[]>([]);
+  const set = (change: Partial<Config>) => tracker.setConfig({ ...config, ...change });
+  const category = (name: keyof Config['categories']) => (on: boolean) => set({ categories: { ...config.categories, [name]: on } });
+
+  // The next thing to ask for: only what the choices need, and never twice.
+  const wanted: Access[] = [];
+  if (config.categories.music && !access.media) wanted.push('media');
+  if ((config.categories.apps || config.categories.games) && !access.usage) wanted.push('usage');
+  if (!access.notifications) wanted.push('notifications');
+  const ask = chosen ? wanted.find((a) => !later.includes(a)) : undefined;
+
+  useEffect(() => {
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!chosen) return false;
+      if (later.length) setLater(later.slice(0, -1));
+      else setChosen(false);
+      return true;
+    });
+    return () => back.remove();
+  }, [chosen, later]);
+
+  const allowNotifications = async () => {
+    const answer = await PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS');
+    if (answer !== PermissionsAndroid.RESULTS.GRANTED) setLater([...later, 'notifications']);
+  };
+
+  const toggles = { c, s };
+  const page = `${config.server}/u/${config.handle}`;
+  const step = (heading: string, body: string[], action: string, onPress: () => void, skip?: () => void, extra?: React.ReactNode) => (
+    <ScrollView contentContainerStyle={s.page}>
+      <Text style={s.title}>ima</Text>
+      <Text style={s.heading}>{heading}</Text>
+      {extra}
+      {body.map((text) => (
+        <Text key={text} style={s.body}>
+          {text}
+        </Text>
+      ))}
+      <Pressable style={s.button} onPress={onPress} accessibilityRole="button">
+        <Text style={s.buttonText}>{action}</Text>
+      </Pressable>
+      {skip ? (
+        <Pressable style={s.below} onPress={skip} hitSlop={12} accessibilityRole="button">
+          <Text style={s.link}>Not now</Text>
+        </Pressable>
+      ) : null}
+    </ScrollView>
+  );
+
+  if (!chosen) {
+    return step(
+      'Share',
+      ['You can change any of this later, and leave single apps out.'],
+      'Continue',
+      () => setChosen(true),
+      undefined,
+      <>
+        <View style={s.group}>
+          <Toggle {...toggles} label="Music I am listening to" value={config.categories.music} onChange={category('music')} />
+          <View style={s.line} />
+          <Toggle {...toggles} label="The app I have open" value={config.categories.apps} onChange={category('apps')} />
+          <View style={s.line} />
+          <Toggle {...toggles} label="The game I am playing" value={config.categories.games} onChange={category('games')} />
+        </View>
+        {created ? (
+          <View style={[s.group, s.apart]}>
+            <Toggle {...toggles} label="Let anyone see my totals" value={config.public_history} onChange={(public_history) => set({ public_history })} />
+          </View>
+        ) : null}
+      </>,
+    );
+  }
+  const skip = (what: Access) => () => setLater([...later, what]);
+  if (ask === 'media') {
+    return step(
+      'Music',
+      [
+        'To show the song you are playing, ima reads the now playing notice your music app puts up. Android calls this notification access.',
+        'Android will warn that this lets ima read every notification. ima reads only the one for the song, and keeps nothing else.',
+        'On the next screen, tap ima, switch it on and allow it, then come back.',
+      ],
+      'Open settings',
+      () => tracker.openSettings('media'),
+      skip('media'),
+    );
+  }
+  if (ask === 'usage') {
+    return step(
+      'Apps and games',
+      [
+        'To show which app or game is open, ima needs what Android calls usage access.',
+        'It sees which app is in front, never what you do in it. On the next screen, tap ima, switch it on, then come back.',
+      ],
+      'Open settings',
+      () => tracker.openSettings('usage'),
+      skip('usage'),
+    );
+  }
+  if (ask === 'notifications') {
+    return step('A small notice', ['While ima is sharing, Android shows a small notice, so you always know it is on. Allow notifications to see it.'], 'Allow', allowNotifications, skip('notifications'));
+  }
+  return step(
+    'You are set',
+    ['Close ima and it keeps going. Open it any time to pause it or to change what is shared.'],
+    'Done',
+    onDone,
+    undefined,
+    <View style={s.group}>
+      <Row s={s} label={config.handle} detail={shown(page)} value="Open" onPress={() => Linking.openURL(page)} />
+    </View>,
+  );
+}
 function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPick: () => void }) {
   const { config, access, live } = state;
   const now = useNow(live.length > 0);
   const [code, setCode] = useState('');
+  const [codeProblem, setCodeProblem] = useState('');
   const set = useCallback((change: Partial<Config>) => tracker.setConfig({ ...config, ...change }), [config]);
   const category = (name: keyof Config['categories']) => (on: boolean) => set({ categories: { ...config.categories, [name]: on } });
 
-  const status = config.paused ? 'Paused' : state.link === 1 ? 'Cannot reach the server' : !state.running ? 'Off' : live.length ? 'Sharing' : 'Nothing to share right now';
+  const status = config.paused ? 'Paused' : state.link === 1 ? 'Cannot reach ima right now' : !state.running ? 'Off' : live.length ? 'Sharing' : 'Nothing to share right now';
   const page = `${config.server}/u/${config.handle}`;
 
   const allowNotifications = async () => {
@@ -145,10 +300,12 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
   };
 
   const pair = async () => {
+    setCodeProblem('');
     try {
       setCode(await tracker.pairingCode());
     } catch (e) {
-      setCode(e instanceof Error ? e.message : 'It did not work');
+      setCode('');
+      setCodeProblem(e instanceof Error ? e.message : 'It did not work');
     }
   };
 
@@ -198,7 +355,7 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
 
       <Text style={s.heading}>Profile</Text>
       <View style={s.group}>
-        <Row s={s} label={config.handle} detail={page.replace(/^https?:\/\//, '')} value="Open" onPress={() => Linking.openURL(page)} />
+        <Row s={s} label={config.handle} detail={shown(page)} value="Open" onPress={() => Linking.openURL(page)} />
         <View style={s.line} />
         <Toggle {...toggles} label="Public history" value={config.public_history} onChange={(public_history) => set({ public_history })} />
         <View style={s.line} />
@@ -206,6 +363,8 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
         <View style={s.line} />
         <Row s={s} label="Disconnect this device" onPress={() => tracker.disconnect()} />
       </View>
+      {codeProblem ? <Text style={s.error}>{codeProblem}</Text> : null}
+      {code ? <Text style={s.hint}>On your other device, open ima and choose "I already use ima on another device". Enter your name, {config.handle}, and the code. It works once, for 10 minutes.</Text> : null}
       <About s={s} c={c} state={state} />
     </ScrollView>
   );
@@ -341,6 +500,10 @@ const styles = (c: Palette) =>
     value: { fontSize: 15, color: c.muted },
     link: { fontSize: 15, fontWeight: '600', color: c.title },
     input: { minHeight: 52, paddingHorizontal: 14, fontSize: 16, color: c.text },
+    body: { fontSize: 16, lineHeight: 23, color: c.text, marginTop: 8 },
+    hint: { fontSize: 13, color: c.muted, marginTop: 8 },
+    apart: { marginTop: 12 },
+    below: { marginTop: 20, alignSelf: 'flex-start' },
     error: { fontSize: 14, color: c.title, marginTop: 12 },
     button: { marginTop: 20, minHeight: 48, borderRadius: 10, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
     buttonText: { fontSize: 16, fontWeight: '600', color: c.bg },

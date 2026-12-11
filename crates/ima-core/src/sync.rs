@@ -415,6 +415,30 @@ mod tests {
         assert!(!o.payload(2, 0).0.contains("settings"));
     }
 
+    /// A server that gives the same answer to everything.
+    struct Says(Result<(u16, &'static str), &'static str>);
+
+    impl Transport for Says {
+        fn post(&self, _url: &str, _bearer: Option<&str>, _body: &str) -> Result<(u16, String), String> {
+            self.0.map(|(status, body)| (status, body.to_string())).map_err(str::to_string)
+        }
+    }
+
+    #[test]
+    fn what_went_wrong_is_said_in_plain_words() {
+        let claim = |server: Says| register(&server, "https://ima.test", "aarin", "key", "pc", "windows", None, None).map(|r| (r.created, r.public_history));
+        assert_eq!(claim(Says(Ok((200, r#"{"ok":true,"handle":"aarin","created":false,"publicHistory":true}"#)))), Ok((false, true)));
+        assert_eq!(claim(Says(Ok((409, r#"{"error":"that name is taken"}"#)))), Err("that name is taken".to_string()));
+        // Not something the person did: no status code, no server wording.
+        assert_eq!(claim(Says(Ok((503, r#"{"error":"this server has no database yet"}"#)))), Err(TROUBLE.to_string()));
+        assert_eq!(claim(Says(Err("dns error"))), Err(OFFLINE.to_string()));
+        assert_eq!(pairing_code(&Says(Err("timed out")), "https://ima.test", "key"), Err(OFFLINE.to_string()));
+
+        assert_eq!(sentence("that name is taken"), "That name is taken.");
+        assert_eq!(sentence(OFFLINE), "Could not reach ima. Check your internet connection and try again.");
+        assert_eq!(sentence("that code is wrong or has expired; get a new one on your other device"), "That code is wrong or has expired. Get a new one on your other device.");
+    }
+
     struct Fake {
         calls: Arc<Mutex<Vec<String>>>,
         answers: Mutex<VecDeque<Result<(u16, String), String>>>,
