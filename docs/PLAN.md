@@ -70,10 +70,11 @@ A category that is off, an excluded app, or a paused tracker produces nothing.
 ## Build order
 
 1. Done: monorepo, shared packages, backend, card, widget, Windows tracker, measured.
-2. Deploy: Vercel project, Turso through the Vercel Marketplace, `IMA_INVITE_CODE` set in Vercel, a subdomain. Needs: a function entry that exports the handler, a rewrite of every path except `/embed.js` to it, and the widget built into `apps/server/public`.
-3. Done: pairing a second device with a code; the Android tracker (see below).
-4. iOS: see below.
-5. macOS and Linux trackers; album art; a setup window on the desktop instead of the `setup` command.
+2. Done: deployed at ima.lh3k.dev as one bundled function (`scripts/build-vercel.mjs`), with a home page that has the downloads. Waiting on a Turso database from the Vercel Marketplace; without it the home page works and the API answers 503.
+3. Done: releases on GitHub, built and signed by `scripts/release.mjs`; both apps install new ones by themselves (README, "Releases and updates").
+4. Done: pairing a second device with a code; the Android tracker (see below).
+5. iOS: see below.
+6. macOS and Linux trackers; album art; a setup window on the desktop instead of the `setup` command.
 
 ## The Android tracker
 

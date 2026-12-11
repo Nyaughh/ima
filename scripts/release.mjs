@@ -133,6 +133,7 @@ if (has("--set-version")) {
     if (missing.length) throw new Error(`not publishing an incomplete release; missing: ${missing.join(", ")}`);
     // latest.json goes up with everything else, in one step, so the apps
     // never see a release whose files are not there yet.
-    run("gh", ["release", "create", `v${version}`, ...files, "--repo", REPO, "--title", `ima ${version}`, "--generate-notes"]);
+    // No shell here: it would split the title at its space.
+    run("gh", ["release", "create", `v${version}`, ...files, "--repo", REPO, "--title", `ima ${version}`, "--generate-notes"], { shell: false });
   }
 }
