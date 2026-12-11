@@ -6,11 +6,13 @@
 //   IMA_OPEN_SIGNUP=1                anyone may claim a handle
 //   IMA_MAX_HANDLES                  stop taking new handles at this many
 //   IMA_SIGNUPS_PER_ADDRESS          new handles one network address may claim in a day (5)
+//   IMA_ADDRESS_SECRET               what network addresses are mixed with before they are kept; made from DATABASE_URL if not set
 //   IMA_FEATURED_HANDLE              whose live card the home page shows
 
 import { openDb, type Db } from "./db.ts";
 import { createHandler, type Env } from "./handler.ts";
 import { releaseInfo, REPO, type ReleaseInfo } from "./home.ts";
+import { createHash } from "node:crypto";
 import { HttpError } from "./store.ts";
 
 const MANIFEST = `${REPO}/releases/latest/download/latest.json`;
@@ -50,6 +52,9 @@ export function handlerFromEnv(extra: Partial<Env> = {}): (req: Request) => Prom
       open: process.env.IMA_OPEN_SIGNUP === "1",
       maxHandles: Number(process.env.IMA_MAX_HANDLES) || undefined,
       perAddressPerDay: Number(process.env.IMA_SIGNUPS_PER_ADDRESS) || 5,
+      // The same on every instance, and not in the database: the connection
+      // string holds the database password, which a copy of the data does not.
+      addressKey: process.env.IMA_ADDRESS_SECRET || (url ? createHash("sha256").update(`ima-address:${url}`).digest("hex") : undefined),
     },
     release: latestRelease(),
     featured: process.env.IMA_FEATURED_HANDLE?.toLowerCase() || undefined,

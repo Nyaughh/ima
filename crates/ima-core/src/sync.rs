@@ -151,6 +151,12 @@ pub fn pairing_code(transport: &dyn Transport, server: &str, key: &str) -> Resul
     serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_string)).ok_or_else(|| "the server sent no code".to_string())
 }
 
+/// Deletes this device's name on the server, with everything kept for it and
+/// every device on it. The name is free for anyone afterwards.
+pub fn forget(transport: &dyn Transport, server: &str, key: &str) -> Result<(), String> {
+    ask(transport, &format!("{}/v1/forget", server.trim_end_matches('/')), Some(key), "{}").map(|_| ())
+}
+
 /// What is waiting to be sent, and what the device considers live.
 #[derive(Default)]
 pub struct Outbox {
@@ -433,6 +439,8 @@ mod tests {
         assert_eq!(claim(Says(Ok((503, r#"{"error":"this server has no database yet"}"#)))), Err(TROUBLE.to_string()));
         assert_eq!(claim(Says(Err("dns error"))), Err(OFFLINE.to_string()));
         assert_eq!(pairing_code(&Says(Err("timed out")), "https://ima.test", "key"), Err(OFFLINE.to_string()));
+        assert_eq!(forget(&Says(Ok((200, r#"{"ok":true,"handle":"aarin"}"#))), "https://ima.test", "key"), Ok(()));
+        assert_eq!(forget(&Says(Ok((401, r#"{"error":"this device is not registered"}"#))), "https://ima.test", "key"), Err("this device is not registered".to_string()));
 
         assert_eq!(sentence("that name is taken"), "That name is taken.");
         assert_eq!(sentence(OFFLINE), "Could not reach ima. Check your internet connection and try again.");

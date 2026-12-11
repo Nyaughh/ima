@@ -197,6 +197,9 @@ export function homePage({ origin, release, featured }: HomeOptions): string {
 </ol>
 <h3>A second device</h3>
 <p>On the device that already has ima, choose Add a device: in the menu of the icon next to the clock on Windows, on the main screen on Android. It shows a code. On the new device, open ima, choose "I already use ima on another device" and enter your name and the code.</p>
+<h3>What others see</h3>
+<p>Anyone who knows your name sees what you are doing right now: the song, the app in front, the game. Your totals for the day and week stay private unless you share them. Window titles are never sent unless you turn them on. Pause stops everything at once.</p>
+<p>Delete my name, in the tray menu on Windows and at the bottom of the app on Android, deletes your name, your page and everything ima has kept, on every device.</p>
 <h3>Updates</h3>
 <p>Both apps update themselves. The Windows tracker looks once a day and only replaces itself with a download that carries the project's signature. The Android app downloads the new version and asks you to confirm it; from Android 12 on, later updates install on their own. Update automatically turns this off in either app.</p>
 </section>

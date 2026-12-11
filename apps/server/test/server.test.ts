@@ -6,7 +6,8 @@ import { openDb } from "../src/db.ts";
 import { localDb } from "../src/local.ts";
 import { createHandler, type Env } from "../src/handler.ts";
 import { releaseInfo } from "../src/home.ts";
-import { HttpError, rangeStart, type SignupGate } from "../src/store.ts";
+import { addressMark, HttpError, rangeStart, type SignupGate } from "../src/store.ts";
+import { createHash } from "node:crypto";
 
 const KEY = "k".repeat(48);
 const OTHER_KEY = "o".repeat(48);
@@ -348,4 +349,52 @@ test("sign-up tries from one address are slowed down", async () => {
   assert.equal((await s.call("POST", "/v1/register", { handle: "nobody", key: "z".repeat(48) }, undefined, "203.0.113.10")).status, 403);
   s.clock.now += 10 * 60_000 + 1;
   assert.equal((await s.call("POST", "/v1/register", { handle: "nobody", key: "z".repeat(48) }, undefined, "203.0.113.9")).status, 403);
+});
+
+test("deleting a name takes everything kept for it, and frees the name", async () => {
+  const s = server({ open: true }, { signup: { open: true } });
+  await s.register();
+  await s.sync([editor({ end: T0 + 60_000 }), song()], ["song-0001"], { settings: { public_history: true } });
+  const code = ((await s.call("POST", "/v1/pair", undefined, KEY)).body as { code: string }).code;
+  assert.equal((await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: { name: "phone", platform: "android" }, pair: code })).status, 200);
+  await s.call("POST", "/v1/pair", undefined, KEY); // one left unused
+
+  assert.equal((await s.call("POST", "/v1/forget")).status, 401);
+  assert.deepEqual((await s.call("POST", "/v1/me", undefined, KEY)).body, { ok: true, handle: "aarin" });
+  const gone = await s.call("POST", "/v1/forget", undefined, OTHER_KEY);
+  assert.equal(gone.status, 200);
+  assert.deepEqual(gone.body, { ok: true, handle: "aarin" });
+
+  assert.equal((await s.call("GET", "/u/aarin/now.json")).status, 404);
+  assert.equal((await s.call("GET", "/u/aarin/history.json")).status, 404);
+  // Every device of the name is signed out, not only the one that asked.
+  assert.equal((await s.call("POST", "/v1/me", undefined, KEY)).status, 401);
+  assert.equal((await s.sync([], [])).status, 401);
+  assert.equal((await s.call("POST", "/v1/forget", undefined, KEY)).status, 401);
+  // Anyone may take the name now, and starts with nothing.
+  assert.equal((await s.register("aarin", "n".repeat(48))).status, 200);
+  const fresh = (await s.call("GET", "/u/aarin/now.json")).body as NowResponse;
+  assert.deepEqual(fresh.activities, []);
+  assert.equal((await s.call("GET", "/u/aarin/history.json")).status, 403, "and sharing is off again");
+});
+
+test("a network address is kept only as a mark that needs the server's secret", async () => {
+  const db = localDb();
+  const handle = createHandler({ db, signup: { open: true, perAddressPerDay: 5, addressKey: "secret one" }, now: () => T0 });
+  const res = await handle(
+    new Request("http://ima.test/v1/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.5" },
+      body: JSON.stringify({ handle: "aarin", key: KEY, device: { name: "pc", platform: "windows" } }),
+    }),
+  );
+  assert.equal(res.status, 200);
+  const rows = (await db.query(`SELECT mark FROM signup_marks`)).rows;
+  assert.equal(rows.length, 1);
+  const mark = String(rows[0]!.mark);
+  assert.equal(mark, addressMark("203.0.113.5", "secret one"));
+  // Not something anyone can work back from by trying every address.
+  for (const guess of ["203.0.113.5", "signup:203.0.113.5"]) assert.notEqual(mark, createHash("sha256").update(guess).digest("hex"));
+  assert.notEqual(mark, addressMark("203.0.113.5", "secret two"));
+  assert.equal((await db.query(`SELECT to_regclass('signups') AS old`)).rows[0]!.old, null, "the old table of plain hashes is gone");
 });

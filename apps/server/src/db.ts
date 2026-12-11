@@ -91,12 +91,16 @@ const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS sessions_user_time ON sessions(user_id, started_at)`,
   `CREATE INDEX IF NOT EXISTS sessions_open ON sessions(user_id) WHERE ended_at IS NULL`,
-  // New handles per network address, to cap how many one address claims in a day.
-  `CREATE TABLE IF NOT EXISTS signups (
-    address_hash TEXT NOT NULL,
+  // New handles per network address, to cap how many one address claims in a
+  // day. `mark` is the address mixed with a secret the database does not hold,
+  // so a copy of the database does not give the addresses back. The table
+  // before it kept a plain hash, which could be reversed; it goes.
+  `DROP TABLE IF EXISTS signups`,
+  `CREATE TABLE IF NOT EXISTS signup_marks (
+    mark TEXT NOT NULL,
     at BIGINT NOT NULL
   )`,
-  `CREATE INDEX IF NOT EXISTS signups_address ON signups(address_hash, at)`,
+  `CREATE INDEX IF NOT EXISTS signup_marks_mark ON signup_marks(mark, at)`,
   // Short-lived, single-use codes for adding a device to a handle.
   `CREATE TABLE IF NOT EXISTS pairings (
     code_hash TEXT PRIMARY KEY,

@@ -1,7 +1,7 @@
 // Everything that reads or writes the database. Each public request is one
 // round trip (a batch), which is what matters when the database is remote.
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { CATEGORIES, HANDLE, LIVE_WINDOW_MS, type Activity, type AppTotal, type Category, type HistoryResponse, type NowResponse, type Range } from "@ima/core";
 import type { Db, Row, Statement } from "./db.ts";
 
@@ -54,7 +54,17 @@ export interface SignupGate {
   maxHandles?: number;
   /** New handles one network address may claim in a day. */
   perAddressPerDay?: number;
+  /**
+   * The secret a network address is mixed with before it is kept. Not in the
+   * database. Without one, each process makes its own, which is right for one
+   * process and too lenient for many.
+   */
+  addressKey?: string;
 }
+
+const PROCESS_ADDRESS_KEY = randomBytes(32).toString("hex");
+/** What is kept of a network address: nothing that gives it back without the key. */
+export const addressMark = (address: string, key = PROCESS_ADDRESS_KEY) => createHmac("sha256", key).update(address).digest("hex");
 
 // Names that would read as the service itself, or as a page of the site.
 const RESERVED = new Set(
@@ -109,10 +119,10 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     const count = await db.query(`SELECT COUNT(*) AS n FROM users`);
     if (Number(count.rows[0]?.n) >= gate.maxHandles) throw new HttpError(403, "this server is not taking new names right now");
   }
-  // Only a hash of the address is kept, and only for a day.
-  const from = !user && gate.perAddressPerDay && address ? hashKey(`signup:${address}`) : null;
+  // Only a keyed mark of the address is kept, and only for a day.
+  const from = !user && gate.perAddressPerDay && address ? addressMark(address, gate.addressKey) : null;
   if (from) {
-    const made = await db.query(`SELECT COUNT(*) AS n FROM signups WHERE address_hash = $1 AND at > $2`, [from, now - DAY]);
+    const made = await db.query(`SELECT COUNT(*) AS n FROM signup_marks WHERE mark = $1 AND at > $2`, [from, now - DAY]);
     if (Number(made.rows[0]?.n) >= gate.perAddressPerDay!) throw new HttpError(429, "too many new names from this network today; try again tomorrow");
   }
 
@@ -125,8 +135,8 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
       },
       ...(from
         ? [
-            { sql: `DELETE FROM signups WHERE at <= $1`, args: [now - DAY] },
-            { sql: `INSERT INTO signups (address_hash, at) VALUES ($1, $2)`, args: [from, now] },
+            { sql: `DELETE FROM signup_marks WHERE at <= $1`, args: [now - DAY] },
+            { sql: `INSERT INTO signup_marks (mark, at) VALUES ($1, $2)`, args: [from, now] },
           ]
         : []),
     ]);
@@ -149,6 +159,22 @@ function normalCode(v: unknown): string | null {
 }
 
 /** A code that lets one more device join this device's handle. */
+/**
+ * Deletes a name and everything kept for it: every device, every session,
+ * any pairing code. The name is free again afterwards. Asked for by one of the
+ * name's own devices.
+ */
+export async function forget(db: Db, device: Device): Promise<{ handle: string }> {
+  const id = device.userId;
+  await db.batch([
+    { sql: `DELETE FROM sessions WHERE user_id = $1`, args: [id] },
+    { sql: `DELETE FROM pairings WHERE user_id = $1`, args: [id] },
+    { sql: `DELETE FROM devices WHERE user_id = $1`, args: [id] },
+    { sql: `DELETE FROM users WHERE id = $1`, args: [id] },
+  ]);
+  return { handle: device.handle };
+}
+
 export async function createPairing(db: Db, device: Device, now: number): Promise<{ code: string; expires: number }> {
   const code = Array.from(randomBytes(8), (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join("");
   const expires = now + PAIRING_MS;
