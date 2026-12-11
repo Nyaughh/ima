@@ -6,7 +6,8 @@ import { compactCard, messageCard, nowCard, todayCard } from "@ima/card";
 import { displayOptions, RANGES, type Params, type Range } from "@ima/core";
 import { resolveTheme } from "@ima/themes";
 import { migrate, type Db } from "./db.ts";
-import { homePage, profilePage, widgetPage } from "./pages.ts";
+import { exampleNow, homePage, type ReleaseInfo } from "./home.ts";
+import { profilePage, widgetPage } from "./pages.ts";
 import { applySync, createPairing, deviceByKey, getHistory, getNow, getUser, HttpError, register, type Device, type SignupGate } from "./store.ts";
 
 export interface Env {
@@ -14,6 +15,10 @@ export interface Env {
   signup: SignupGate;
   /** The built widget script, when this process serves it itself. */
   embed?: () => string | null;
+  /** The newest release, for the home page; null when it cannot be read. */
+  release?: () => Promise<ReleaseInfo | null>;
+  /** A handle whose live card the home page shows instead of the example. */
+  featured?: string;
   now?: () => number;
 }
 
@@ -38,7 +43,7 @@ const html = (body: string, frameable = false) =>
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "public, max-age=0, s-maxage=300",
-      "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'${frameable ? "" : "; frame-ancestors 'none'"}`,
+      "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'${frameable ? "" : "; frame-ancestors 'none'"}`,
       "X-Content-Type-Options": "nosniff",
     },
   });
@@ -60,6 +65,28 @@ async function readJson(req: Request): Promise<unknown> {
   } catch {
     throw new HttpError(400, "that is not JSON");
   }
+}
+
+/** The pages that need no database, so the site is up even when the database is not. */
+async function staticRoute(req: Request, env: Env): Promise<Response | null> {
+  if (req.method !== "GET" && req.method !== "HEAD") return null;
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (path === "/") {
+    const release = (await env.release?.().catch(() => null)) ?? null;
+    return html(homePage({ origin: url.origin, release, featured: env.featured }));
+  }
+  if (path === "/example.svg") {
+    const q: Params = Object.fromEntries(url.searchParams);
+    return svg(nowCard(exampleNow(env.now?.() ?? Date.now()), resolveTheme(q), displayOptions(q)), cdn(3600, 86400));
+  }
+  if (path === "/embed.js") {
+    const js = env.embed?.();
+    if (!js) throw new HttpError(404, "the widget has not been built");
+    return new Response(js, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": cdn(300, 86400), ...CORS } });
+  }
+  return null;
 }
 
 async function route(req: Request, env: Env): Promise<Response> {
@@ -91,12 +118,6 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
   if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
 
-  if (path === "/") return html(homePage());
-  if (path === "/embed.js") {
-    const js = env.embed?.();
-    if (!js) throw new HttpError(404, "the widget has not been built");
-    return new Response(js, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": cdn(300, 86400), ...CORS } });
-  }
 
   const match = /^\/u\/([^/]+)(?:\/([\w.]+))?$/.exec(path);
   if (!match) throw new HttpError(404, "not found");
@@ -147,6 +168,8 @@ export function createHandler(env: Env): (req: Request) => Promise<Response> {
   let ready: Promise<void> | undefined;
   return async (req) => {
     try {
+      const page = await staticRoute(req, env);
+      if (page) return page;
       // Tables are made on the first request an instance serves.
       ready ??= migrate(env.db).catch((err) => {
         ready = undefined;

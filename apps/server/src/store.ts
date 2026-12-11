@@ -54,6 +54,8 @@ export interface SignupGate {
   inviteCode?: string;
   /** With no invite code set, sign-ups are closed unless this is on. */
   open?: boolean;
+  /** No new handles once the server has this many. */
+  maxHandles?: number;
 }
 
 /**
@@ -94,6 +96,10 @@ export async function register(db: Db, body: unknown, signedIn: Device | null, g
     if (!sameSecret(String(b.invite ?? ""), gate.inviteCode)) throw new HttpError(403, "that invite code is not right");
   } else if (!gate.open) {
     throw new HttpError(403, "sign-ups are closed on this server");
+  }
+  if (!user && gate.maxHandles) {
+    const count = await db.execute(`SELECT COUNT(*) AS n FROM users`);
+    if (Number(count.rows[0]?.n) >= gate.maxHandles) throw new HttpError(403, "this server is not taking new handles right now");
   }
 
   try {

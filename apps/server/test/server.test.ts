@@ -5,17 +5,18 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { HistoryResponse, NowResponse } from "@ima/core";
 import { openDb } from "../src/db.ts";
-import { createHandler } from "../src/handler.ts";
-import { rangeStart } from "../src/store.ts";
+import { createHandler, type Env } from "../src/handler.ts";
+import { releaseInfo } from "../src/home.ts";
+import { HttpError, rangeStart, type SignupGate } from "../src/store.ts";
 
 const KEY = "k".repeat(48);
 const OTHER_KEY = "o".repeat(48);
 const T0 = Date.UTC(2026, 11, 11, 12, 0, 0);
 
-function server(signup = { open: true } as { open?: boolean; inviteCode?: string }) {
+function server(signup = { open: true } as SignupGate, extra: Partial<Env> = {}) {
   const file = join(mkdtempSync(join(tmpdir(), "ima-test-")), "ima.db").replace(/\\/g, "/");
   const clock = { now: T0 };
-  const handle = createHandler({ db: openDb(`file:${file}`), signup, now: () => clock.now });
+  const handle = createHandler({ db: openDb(`file:${file}`), signup, now: () => clock.now, ...extra });
   const call = async (method: string, path: string, body?: unknown, key?: string) => {
     const res = await handle(
       new Request(`http://ima.test${path}`, {
@@ -204,4 +205,52 @@ test("text from a tracker cannot break out of the card or the page", async () =>
   assert.doesNotMatch(card, /<script/);
   const page = (await s.call("GET", `/u/aarin/widget?theme=${encodeURIComponent(`"><script>alert(1)</script>`)}`)).body as string;
   assert.doesNotMatch(page, /<script>alert/);
+});
+
+test("the home page shows the newest release and an example card, with or without a database", async () => {
+  const release = releaseInfo({ version: "1.2.3", windows: { size: 812_000, url: "x" }, android: { size: 36_400_000 } });
+  const s = server(undefined, { release: async () => release });
+  const home = await s.call("GET", "/");
+  assert.equal(home.status, 200);
+  assert.match(home.body as string, /Version 1\.2\.3 · Windows 10 or 11, 0\.8 MB · Android 7 or newer, 36 MB/);
+  assert.match(home.body as string, /releases\/latest\/download\/ima\.exe/);
+  assert.match(home.body as string, /http:\/\/ima\.test\/u\/you\/card\.svg/);
+  assert.match(home.body as string, /src="\/example\.svg\?theme=cute"/);
+
+  const card = await s.call("GET", "/example.svg?theme=cute");
+  assert.match(card.headers.get("content-type")!, /image\/svg/);
+  assert.match(card.body as string, /Blue in Green/);
+
+  // No release to read and no database: the page still answers, the API says why it cannot.
+  const bare = createHandler({
+    get db(): never {
+      throw new HttpError(503, "this server has no database yet");
+    },
+    signup: {},
+    release: async () => {
+      throw new Error("offline");
+    },
+    featured: "aarin",
+  });
+  const page = await bare(new Request("http://ima.test/"));
+  const text = await page.text();
+  assert.equal(page.status, 200);
+  assert.doesNotMatch(text, /Version/);
+  assert.match(text, /src="\/u\/aarin\/card\.svg\?theme=cute"/);
+  assert.equal((await bare(new Request("http://ima.test/u/aarin/now.json"))).status, 503);
+});
+
+test("a release manifest that is not one is ignored", () => {
+  assert.equal(releaseInfo(null), null);
+  assert.equal(releaseInfo({ version: "<b>" }), null);
+  assert.deepEqual(releaseInfo({ version: "0.1.0", windows: { size: -1 } }), { version: "0.1.0", windows: undefined, android: undefined });
+});
+
+test("a full server takes no new handles but still adds devices", async () => {
+  const s = server({ open: true, maxHandles: 1 });
+  assert.equal((await s.register("aarin")).status, 200);
+  const refused = await s.register("other", OTHER_KEY);
+  assert.equal(refused.status, 403);
+  const code = ((await s.call("POST", "/v1/pair", {}, KEY)).body as { code: string }).code;
+  assert.equal((await s.register("aarin", OTHER_KEY, { pair: code })).status, 200);
 });

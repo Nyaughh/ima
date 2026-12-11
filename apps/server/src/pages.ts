@@ -1,5 +1,5 @@
-// The few HTML pages: a profile, the iframe embed, and a bare home page. All
-// three are the widget on a plain background.
+// The two small HTML pages: a profile and the iframe embed. Both are the
+// widget on a plain background. The home page is in home.ts.
 
 import { type Params } from "@ima/core";
 import { resolveTheme, THEME_PARAMS } from "@ima/themes";
@@ -51,6 +51,3 @@ export function widgetPage(handle: string, q: Params): string {
   return page(`${handle} · ima`, `html,body{margin:0;background:transparent}`, `<ima-now user="${esc(handle)}"${attrs(q)}></ima-now>\n<script src="/embed.js"></script>`);
 }
 
-export function homePage(): string {
-  return page("ima", `body{margin:0;font-family:${FONT};color:#1f2328}main{max-width:460px;margin:0 auto;padding:72px 20px}h1{margin:0 0 8px;font-size:16px;font-weight:600}p{margin:0;font-size:13px;color:#59636e}`, `<main><h1>ima</h1><p>What you are doing right now.</p></main>`);
-}
