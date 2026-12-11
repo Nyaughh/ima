@@ -10,6 +10,8 @@ mod keys;
 mod media;
 mod paths;
 mod tray;
+mod update;
+mod update_key;
 mod util;
 
 pub fn main() {

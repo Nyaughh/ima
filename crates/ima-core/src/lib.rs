@@ -11,6 +11,7 @@ pub mod id;
 pub mod model;
 pub mod sources;
 pub mod sync;
+pub mod update;
 
 pub use config::Config;
 pub use engine::Engine;

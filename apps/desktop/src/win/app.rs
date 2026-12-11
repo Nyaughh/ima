@@ -6,6 +6,7 @@
 //!   - a session to settle   -> a one-shot timer set to the engine's next deadline
 //!   - "still here"          -> a 30 s timer, only while something is live
 //!   - a settings file edit  -> a change notification on the settings folder
+//!   - a new release         -> the update thread, which wakes once a day
 //! With every switch off, or nothing happening, the process is fully asleep.
 
 use std::{
@@ -14,7 +15,7 @@ use std::{
     ffi::c_void,
     ptr::{null, null_mut},
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, Sender},
         Arc, Mutex,
     },
@@ -28,7 +29,7 @@ use ima_core::{
     Category, Config, Engine, Foreground, Media, Session, Signal,
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, BOOLEAN, ERROR_ALREADY_EXISTS, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM},
+    Foundation::{CloseHandle, GetLastError, BOOLEAN, ERROR_ALREADY_EXISTS, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM},
     Storage::FileSystem::{FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE},
     System::{
         LibraryLoader::GetModuleHandleW,
@@ -51,12 +52,14 @@ use super::{
     autostart, foreground, icon, media,
     paths::Paths,
     tray::{self, Menu},
+    update,
     util::{init_log, log, now_ms, utc_offset_minutes, wide},
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_MEDIA: u32 = WM_APP + 2;
 const WM_CONFIG: u32 = WM_APP + 3;
+const WM_UPDATED: u32 = WM_APP + 4;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -93,6 +96,8 @@ const ID_PROFILE: usize = 11;
 const ID_SETTINGS: usize = 12;
 const ID_QUIT: usize = 13;
 const ID_PAIR: usize = 14;
+const ID_UPDATE: usize = 15;
+const ID_HELP: usize = 16;
 const ID_UNHIDE: usize = 1000;
 
 struct App {
@@ -117,6 +122,10 @@ struct App {
     icons: [HICON; 2],
     tip: String,
     taskbar_created: u32,
+    /// Read by the update thread.
+    auto_update: Arc<AtomicBool>,
+    /// A new version is in place: start it once this one has shut down.
+    restart: bool,
 }
 
 thread_local! {
@@ -262,6 +271,7 @@ impl App {
         let account_changed = cfg.server != self.cfg.server || cfg.handle != self.cfg.handle;
         let sharing_changed = cfg.public_history != self.cfg.public_history;
         self.cfg = cfg.clone();
+        self.auto_update.store(cfg.auto_update, Ordering::Relaxed);
         // The engine ends whatever the new settings no longer allow, before
         // anything else happens.
         self.signal(Signal::Config(cfg));
@@ -381,13 +391,18 @@ impl App {
         menu.item(ID_PAUSE, "Pause", cfg.paused);
         menu.item(ID_SHARE, "Share history", cfg.public_history);
         menu.item(ID_AUTOSTART, "Start with Windows", autostart::is_on());
+        menu.item(ID_UPDATE, "Update automatically", cfg.auto_update);
         menu.separator();
         if cfg.is_set_up() {
             menu.item(ID_PROFILE, "Open profile", false);
             menu.item(ID_PAIR, "Add a device", false);
+        } else {
+            menu.item(ID_HELP, "How to set up", false);
         }
         menu.item(ID_SETTINGS, "Settings file", false);
         menu.item(ID_QUIT, "Quit", false);
+        menu.separator();
+        menu.label(concat!("ima ", env!("CARGO_PKG_VERSION")));
         menu
     }
 
@@ -400,6 +415,7 @@ impl App {
             ID_TITLES => cfg.window_titles ^= true,
             ID_PAUSE => cfg.paused ^= true,
             ID_SHARE => cfg.public_history ^= true,
+            ID_UPDATE => cfg.auto_update ^= true,
             ID_HIDE_APP => {
                 if let Some(app) = &self.last_app {
                     toggle(&mut cfg.exclude, &app.exe);
@@ -424,6 +440,7 @@ impl App {
             ID_AUTOSTART => return autostart::set(!autostart::is_on()),
             ID_PROFILE => return open(&format!("{}/u/{}", cfg.server.trim_end_matches('/'), cfg.handle)),
             ID_PAIR => return show_pairing_code(cfg.server, cfg.handle, self.key()),
+            ID_HELP => return open(concat!("https://ima.lh3k.dev", "/#install")),
             ID_SETTINGS => {
                 // Make sure there is a file to open.
                 if !self.paths.config.exists() {
@@ -553,6 +570,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with_app(App::on_media);
             0
         }
+        WM_UPDATED => {
+            // Closing ends every session and sends it; the new version starts
+            // once the message loop is over.
+            with_app(|app| app.restart = true);
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            0
+        }
         WM_CONFIG => {
             // Editors save in several steps; read once they are done.
             SetTimer(hwnd, TIMER_RELOAD, 300, None);
@@ -603,11 +627,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 pub fn run(paths: Paths) {
     unsafe {
         // One tracker per person: a second copy would double every session.
-        CreateMutexW(null(), 0, wide("Local\\ima-tracker").as_ptr());
+        let only_one = CreateMutexW(null(), 0, wide("Local\\ima-tracker").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
         init_log(&paths.state);
+        update::clean_up();
 
         let class = wide("ima-tracker");
         let instance = GetModuleHandleW(null());
@@ -664,7 +689,11 @@ pub fn run(paths: Paths) {
             icons,
             tip: String::new(),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            auto_update: Arc::new(AtomicBool::new(false)),
+            restart: false,
         };
+        app.auto_update.store(app.cfg.auto_update, Ordering::Relaxed);
+        update::spawn(hwnd, WM_UPDATED, app.paths.state.clone(), app.auto_update.clone());
         tray::add(hwnd, WM_TRAY, app.icons[usize::from(!app.cfg.paused)], "ima");
         WTSRegisterSessionNotification(hwnd, 0);
         watch_settings(hwnd, &app.paths);
@@ -678,6 +707,13 @@ pub fn run(paths: Paths) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        APP.with(|cell| cell.borrow_mut().take());
+        let restart = APP.with(|cell| cell.borrow_mut().take()).is_some_and(|app| app.restart);
+        if restart {
+            // Let go of "only one tracker" first, or the new one would bow out.
+            CloseHandle(only_one);
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).spawn();
+            }
+        }
     }
 }

@@ -10,10 +10,14 @@ use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
 use super::paths::Paths;
 
+/// The public instance, for people who do not run their own.
+pub const DEFAULT_SERVER: &str = "https://ima.lh3k.dev";
+
 pub const USAGE: &str = "ima                 run the tracker in the tray
-ima setup --server URL --handle NAME [--invite CODE | --pair CODE] [--device NAME]
+ima setup --handle NAME [--server URL] [--invite CODE | --pair CODE] [--device NAME]
 ima --version
 
+--server  your own server; without it, https://ima.lh3k.dev
 --invite  for a new handle, when the server asks for an invite code
 --pair    to join a handle you already have: the code from \"Add a device\"";
 
@@ -35,7 +39,7 @@ pub fn setup(args: &[String], paths: &Paths) {
     };
 
     let mut cfg = Config::load(&paths.config).unwrap_or_else(|e| fail(&format!("the settings file does not parse: {e}")));
-    let server = flag(args, "--server").map(str::to_string).unwrap_or_else(|| cfg.server.clone());
+    let server = flag(args, "--server").map(str::to_string).unwrap_or_else(|| if cfg.server.is_empty() { DEFAULT_SERVER.to_string() } else { cfg.server.clone() });
     let handle = flag(args, "--handle").map(str::to_lowercase).unwrap_or_else(|| cfg.handle.clone());
     if server.is_empty() || handle.is_empty() {
         fail(USAGE);

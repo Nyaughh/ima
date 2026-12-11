@@ -27,6 +27,8 @@ pub struct Config {
     pub idle_minutes: u32,
     /// Let anyone see history totals, not only what is live.
     pub public_history: bool,
+    /// Install new releases as they are published.
+    pub auto_update: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,7 @@ impl Default for Config {
             not_games: Vec::new(),
             idle_minutes: 5,
             public_history: false,
+            auto_update: true,
         }
     }
 }
