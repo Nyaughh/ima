@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "pnpm install --frozen-lockfile --filter ima --filter @ima/server... --filter @ima/widget...",
+  "buildCommand": "node scripts/build-vercel.mjs"
+}
