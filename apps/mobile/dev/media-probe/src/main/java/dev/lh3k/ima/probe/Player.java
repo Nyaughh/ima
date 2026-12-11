@@ -19,10 +19,17 @@ public class Player extends Activity {
     String artist = intent.getStringExtra("artist");
     boolean stop = intent.getBooleanExtra("stop", false);
     if (title != null) {
-      session.setMetadata(new MediaMetadata.Builder()
+      MediaMetadata.Builder metadata = new MediaMetadata.Builder()
           .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-          .putString(MediaMetadata.METADATA_KEY_ARTIST, artist == null ? "" : artist)
-          .build());
+          .putString(MediaMetadata.METADATA_KEY_ARTIST, artist == null ? "" : artist);
+      // `cover` (a colour such as #3366cc) gives the track a plain square cover.
+      String cover = intent.getStringExtra("cover");
+      if (cover != null) {
+        android.graphics.Bitmap art = android.graphics.Bitmap.createBitmap(300, 200, android.graphics.Bitmap.Config.ARGB_8888);
+        art.eraseColor(android.graphics.Color.parseColor(cover));
+        metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
+      }
+      session.setMetadata(metadata.build());
     }
     if (title != null || stop) {
       session.setPlaybackState(new PlaybackState.Builder()
