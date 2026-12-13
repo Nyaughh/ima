@@ -16,7 +16,7 @@ export class HttpError extends Error {
 const DAY = 86_400_000;
 const MAX_DEVICES = 10;
 const MAX_SESSIONS_PER_SYNC = 200;
-const MAX_OPEN = 16;
+const MAX_OPEN = 128;
 /** Offline devices may replay this far back; anything older is dropped. */
 const MAX_REPLAY_MS = 14 * DAY;
 
@@ -247,13 +247,16 @@ export async function applySync(db: Db, device: Device, body: unknown, now: numb
       dropped++;
       continue;
     }
+    const background = category !== "music" && s.background === true;
     const art = typeof s.art === "string" && ART_ID.test(s.art) ? s.art : null;
     stmts.push({
-      sql: `INSERT INTO sessions (device_id, id, user_id, category, app, name, title, detail, started_at, ended_at, art)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            ON CONFLICT (device_id, id) DO UPDATE SET name = excluded.name, title = excluded.title, detail = excluded.detail, ended_at = excluded.ended_at,
+      sql: `INSERT INTO sessions (device_id, id, user_id, category, app, name, title, detail, started_at, ended_at, art, background)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (device_id, id) DO UPDATE SET name = excluded.name,
+              title = CASE WHEN sessions.background THEN NULL ELSE excluded.title END,
+              detail = CASE WHEN sessions.background THEN NULL ELSE excluded.detail END, ended_at = excluded.ended_at,
               art = COALESCE(excluded.art, sessions.art)`,
-      args: [device.id, id, device.userId, category, app, name, text(s.title, 200), text(s.detail, 200), Math.round(start), end === null ? null : Math.round(end), art],
+      args: [device.id, id, device.userId, category, app, name, background ? null : text(s.title, 200), background ? null : text(s.detail, 200), Math.round(start), end === null ? null : Math.round(end), art, background],
     });
   }
 
@@ -335,6 +338,7 @@ function toActivity(row: Row, end: number | null, base: string, handle: string):
     start: Number(row.started_at),
     end,
     platform: String(row.platform),
+    ...(row.background ? { background: true } : {}),
     art: artUrl(row, base, handle),
   };
 }
@@ -344,6 +348,14 @@ export async function getUser(db: Db, handle: string): Promise<UserRow | null> {
   return toUser((await db.query(USER_SQL, [handle])).rows[0]);
 }
 
+// Android packages and Windows executables differ. Use the same identity
+// for live rows and history, retaining the device id and app id in storage.
+const APP_KEY = `CASE
+  WHEN s.app IN ('com.whatsapp', 'whatsapp.exe', 'whatsapp.root.exe', 'whatsappdesktop.exe') THEN 'whatsapp'
+  WHEN s.app IN ('com.spotify.music', 'spotify.exe', 'spotifyab.spotifymusic_zpdnekdrzrea0!spotify') THEN 'spotify'
+  ELSE regexp_replace(lower(trim(s.name)), '([.]exe|[.]root| desktop)$', '')
+END`;
+
 /** What the person is doing now: open sessions on devices that are still checking in. */
 /** `base` is the origin picture addresses start with. */
 export async function getNow(db: Db, handle: string, now: number, base = ""): Promise<NowResponse | null> {
@@ -351,16 +363,29 @@ export async function getNow(db: Db, handle: string, now: number, base = ""): Pr
   const [users, live] = await db.batch([
     { sql: USER_SQL, args: [handle] },
     {
-      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform, a.id AS art, a.type AS art_type
+      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, s.background, ${APP_KEY} AS app_key, d.platform, a.id AS art, a.type AS art_type
             FROM sessions s JOIN devices d ON d.id = s.device_id LEFT JOIN art a ON a.user_id = s.user_id AND a.id = s.art
             WHERE s.user_id = (SELECT id FROM users WHERE handle = $1) AND s.ended_at IS NULL AND d.last_seen > $2
-            ORDER BY s.started_at DESC, s.id LIMIT 12`,
+            ORDER BY s.background, s.started_at DESC, s.id`,
       args: [handle, now - LIVE_WINDOW_MS],
     },
   ]);
   const user = toUser(users!.rows[0]);
   if (!user) return null;
-  const activities = live!.rows.map((row) => toActivity(row, null, base, user.handle));
+  // A foreground row wins over any background copies. Only concurrent
+  // sessions in the same state contribute to that state's elapsed time.
+  const merged = new Map<string, Activity>();
+  for (const row of live!.rows) {
+    const activity = toActivity(row, null, base, user.handle);
+    const key = JSON.stringify([row.category, row.app_key, ...(row.category === "music" ? [row.title, row.detail] : [])]);
+    const current = merged.get(key);
+    if (!current) merged.set(key, activity);
+    else {
+      if (current.background === activity.background) current.start = Math.min(current.start, activity.start);
+      current.art ??= activity.art;
+    }
+  }
+  const activities = [...merged.values()];
   return { handle: user.handle, online: activities.length > 0, lastSeen: user.lastSeen, at: now, activities };
 }
 
@@ -378,25 +403,35 @@ export function rangeStart(range: Range, utcOffsetMinutes: number, now: number):
  */
 export async function getHistory(db: Db, user: UserRow, range: Range, now: number, limit = 50, base = ""): Promise<HistoryResponse> {
   const from = rangeStart(range, user.utcOffset, now);
-  // The casts tell Postgres these are 64-bit: left to guess from "$2 - 172800000"
-  // it picks a 32-bit integer, which a time in milliseconds does not fit.
+  // Millisecond timestamps need 64-bit parameters.
   const [USER, FROM, TO, FRESH] = ["$1::bigint", "$2::bigint", "$3::bigint", "$4::bigint"];
   const args = [user.id, from, now, now - LIVE_WINDOW_MS];
   const end = `COALESCE(s.ended_at, CASE WHEN d.last_seen > ${FRESH} THEN ${TO} ELSE GREATEST(d.last_seen, s.started_at) END)`;
-  // Sessions longer than two days are rare enough that the lower bound, which
-  // keeps this an index range scan, is worth the undercount.
-  const where = `s.user_id = ${USER} AND s.started_at < ${TO} AND s.started_at >= ${FROM} - ${2 * DAY} AND ${end} > ${FROM}`;
+  const where = `s.user_id = ${USER} AND s.started_at < ${TO} AND ${end} > ${FROM}`;
 
   const [totals, recent] = await db.batch([
     {
-      // SUM of a bigint is a numeric, which would come back as text.
-      sql: `SELECT s.category, s.app, MAX(s.name) AS name, COUNT(*) AS sessions, SUM(LEAST(${end}, ${TO}) - GREATEST(s.started_at, ${FROM}))::bigint AS ms
-            FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
-            GROUP BY s.category, s.app ORDER BY ms DESC, s.app LIMIT 100`,
+      // Union overlapping device intervals before summing. Every focused
+      // interval is also open, so the difference is background-only time.
+      sql: `WITH spans AS (
+              SELECT s.category, s.app, s.name, ${APP_KEY} AS app_key, s.background,
+                int8range(GREATEST(s.started_at, ${FROM}), GREATEST(s.started_at, LEAST(${end}, ${TO})), '[)') AS span
+              FROM sessions s JOIN devices d ON d.id = s.device_id WHERE ${where}
+            ), grouped AS (
+              SELECT category, app_key, MIN(app) AS app,
+                     CASE app_key WHEN 'whatsapp' THEN 'WhatsApp' WHEN 'spotify' THEN 'Spotify' ELSE MAX(name) END AS name,
+                     COUNT(*) AS sessions,
+                     range_agg(span) AS opened, range_agg(span) FILTER (WHERE NOT background) AS focused
+              FROM spans GROUP BY category, app_key
+            )
+            SELECT category, app, name, sessions,
+              COALESCE((SELECT SUM(upper(r) - lower(r)) FROM unnest(focused) r), 0)::bigint AS ms,
+              COALESCE((SELECT SUM(upper(r) - lower(r)) FROM unnest(opened) r), 0)::bigint AS opened_ms
+            FROM grouped ORDER BY ms DESC, opened_ms DESC, app LIMIT 100`,
       args,
     },
     {
-      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, d.platform, a.id AS art, a.type AS art_type,
+      sql: `SELECT s.id, s.category, s.app, s.name, s.title, s.detail, s.started_at, s.background, d.platform, a.id AS art, a.type AS art_type,
               CASE WHEN s.ended_at IS NULL AND d.last_seen > ${FRESH} THEN NULL ELSE ${end} END AS ended
             FROM sessions s JOIN devices d ON d.id = s.device_id LEFT JOIN art a ON a.user_id = s.user_id AND a.id = s.art WHERE ${where}
             ORDER BY s.started_at DESC, s.id LIMIT ${Math.max(1, Math.min(200, Math.floor(limit)))}`,
@@ -404,7 +439,14 @@ export async function getHistory(db: Db, user: UserRow, range: Range, now: numbe
     },
   ]);
 
-  const apps: AppTotal[] = totals!.rows.map((r) => ({ category: String(r.category) as Category, app: String(r.app), name: String(r.name), ms: Number(r.ms), sessions: Number(r.sessions) }));
+  const apps: AppTotal[] = totals!.rows.map((r) => {
+    const ms = Number(r.ms);
+    const backgroundMs = Number(r.opened_ms) - ms;
+    return {
+      category: String(r.category) as Category, app: String(r.app), name: String(r.name), ms, sessions: Number(r.sessions),
+      ...(backgroundMs > 0 ? { backgroundMs } : {}),
+    };
+  });
   const byCategory: Partial<Record<Category, number>> = {};
   for (const a of apps) byCategory[a.category] = (byCategory[a.category] ?? 0) + a.ms;
   // Music plays over apps and games, so adding all three would count the same

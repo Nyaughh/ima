@@ -8,6 +8,7 @@ export type Category = (typeof CATEGORIES)[number];
 export interface Activity {
   id: string;
   category: Category;
+  background?: boolean;
   /** Stable id of the app: a lowercased exe name, a package name, a media source id. */
   app: string;
   /** Name to show for the app. */
@@ -42,7 +43,10 @@ export interface AppTotal {
   category: Category;
   app: string;
   name: string;
+  /** Focused time, or listening time for music. */
   ms: number;
+  /** Time open without focus on any device. */
+  backgroundMs?: number;
   sessions: number;
 }
 
@@ -64,6 +68,7 @@ export interface SyncSession {
   /** Made on the device. Upserts are keyed by it, so resending is safe. */
   id: string;
   category: Category;
+  background?: boolean;
   app: string;
   name: string;
   title?: string | null;

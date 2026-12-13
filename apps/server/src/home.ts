@@ -161,7 +161,7 @@ export function homePage({ origin, release, featured }: HomeOptions): string {
 <dl>
 <div><dt>Music</dt><dd>The song and artist, from any player that shows up in your media controls.</dd></div>
 <div><dt>Games</dt><dd>The game you have open and how long you have been in it.</dd></div>
-<div><dt>Apps</dt><dd>The app in front. Window titles stay off unless you turn them on.</dd></div>
+<div><dt>Apps</dt><dd>The app in front. Turn on Background apps to include other open windows on Windows or ongoing app services on Android.</dd></div>
 <div><dt>History</dt><dd>Totals per app for today, the week and the month. Private until you share it.</dd></div>
 </dl>
 <p class="note" style="margin-top:14px">Each has its own switch in the tray menu and in the phone app, with Pause above them all. You can leave any app out by name.</p>
@@ -193,12 +193,12 @@ export function homePage({ origin, release, featured }: HomeOptions): string {
 <ol>
 <li>Download <a href="${DOWNLOAD}/ima.apk">ima.apk</a> on the phone and open it. Android asks once to allow installs from your browser. If it says the app is blocked to protect your device, download <a href="${DOWNLOAD}/ima-basic.apk">ima-basic.apk</a> instead: the same app without music, which it does not block.</li>
 <li>Pick a name.</li>
-<li>Allow what it asks for. Each screen says what it is for, and you can say not now.</li>
+<li>Allow Usage access for apps and games, including on ima basic. Open another app for at least five seconds to see it on your page.</li>
 </ol>
 <h3>A second device</h3>
 <p>On the device that already has ima, choose Add a device: in the menu of the icon next to the clock on Windows, on the main screen on Android. It shows a code. On the new device, open ima, choose "I already use ima on another device" and enter your name and the code.</p>
 <h3>What others see</h3>
-<p>Anyone who knows your name sees what you are doing right now: the song, the app in front, the game, with the app's icon or the song's cover. Your totals for the day and week stay private unless you share them. Window titles are never sent unless you turn them on. Pause stops everything at once.</p>
+<p>Anyone who knows your name sees what you are doing right now: the song, the app in front, the game, with the app's icon or the song's cover. Background apps are public only if you turn them on. Your totals for the day and week stay private unless you share them. Window titles are never sent unless you turn them on. Pause stops everything at once.</p>
 <p>Delete my name, in the tray menu on Windows and at the bottom of the app on Android, deletes your name, your page and everything ima has kept, on every device.</p>
 <h3>Updates</h3>
 <p>Both apps update themselves. The Windows tracker looks once a day and only replaces itself with a download that carries the project's signature. The Android app downloads the new version and asks you to confirm it; from Android 12 on, later updates install on their own. Update automatically turns this off in either app.</p>

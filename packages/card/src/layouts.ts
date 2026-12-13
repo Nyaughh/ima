@@ -1,4 +1,4 @@
-import { awayLine, describe, duration, iconGroup, RANGE_TITLES, visible, type Activity, type DisplayOptions, type HistoryResponse, type NowResponse } from "@ima/core";
+import { awayLine, describe, duration, iconGroup, RANGE_TITLES, totalTime, visible, type Activity, type DisplayOptions, type HistoryResponse, type NowResponse } from "@ima/core";
 import type { Theme } from "@ima/themes";
 import { card, esc, PAD, textWidth, truncate } from "./frame.ts";
 
@@ -69,7 +69,7 @@ export function compactCard(data: NowResponse, t: Theme, o: DisplayOptions, pict
   let room = W - x - 16 - textWidth(`${d.verb} `, 11.5);
   const primary = truncate(d.primary, Math.max(60, room * 0.62), 13.5);
   room -= textWidth(primary, 13.5) + textWidth(" · ", 11.5);
-  const secondary = room > 40 ? truncate(d.secondary, room, 11.5) : "";
+  const secondary = room > 40 ? truncate(a.background ? duration(data.at - a.start) : d.secondary, room, 11.5) : "";
   const body = `${pic ? image(pic, 12, 10, 24, "p0") : iconGroup(d.icon, 16, 14, t.accent)}
 <text x="${x}" y="27"><tspan class="m">${esc(d.verb)} </tspan><tspan class="l">${esc(primary)}</tspan>${secondary ? `<tspan class="m"> · ${esc(secondary)}</tspan>` : ""}</text>`;
   return card({ w: W, h: H, t, label: `${d.verb} ${d.primary}`, body });
@@ -88,16 +88,16 @@ export function todayCard(data: HistoryResponse, t: Theme, o: DisplayOptions): s
 
   const PITCH = 34;
   const full = W - PAD * 2;
-  const most = Math.max(...apps.map((a) => a.ms), 1);
+  const most = Math.max(...apps.map((a) => a.ms + (a.backgroundMs ?? 0)), 1);
   const shown = apps.reduce((sum, a) => sum + a.ms, 0);
   const body = apps
     .map((a, i) => {
       const y = top + i * PITCH;
-      const time = duration(a.ms);
+      const time = totalTime(a);
       return `<text class="x" x="${PAD}" y="${y}">${esc(truncate(a.name, full - textWidth(time, 11.5) - 16, 13))}</text>
-<text class="m" x="${W - PAD}" y="${y}" text-anchor="end">${time}</text>
+<text class="m" x="${W - PAD}" y="${y}" text-anchor="end">${esc(time)}</text>
 <rect x="${PAD}" y="${y + 8}" width="${full}" height="4" rx="2" fill="${t.soft}"/>
-<rect x="${PAD}" y="${y + 8}" width="${Math.max(4, Math.round((a.ms / most) * full))}" height="4" rx="2" fill="${t.accent}"/>`;
+<rect x="${PAD}" y="${y + 8}" width="${Math.max(4, Math.round(((a.ms + (a.backgroundMs ?? 0)) / most) * full))}" height="4" rx="2" fill="${t.accent}"/>`;
     })
     .join("\n");
 

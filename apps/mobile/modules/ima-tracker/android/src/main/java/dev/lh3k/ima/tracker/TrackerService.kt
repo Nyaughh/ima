@@ -32,11 +32,14 @@ import dev.lh3k.ima.tracker.core.Category
 import dev.lh3k.ima.tracker.core.Config
 import dev.lh3k.ima.tracker.core.Engine
 import dev.lh3k.ima.tracker.core.Foreground
+import dev.lh3k.ima.tracker.core.LINK_NOT_REGISTERED
+import dev.lh3k.ima.tracker.core.LINK_OFFLINE
 import dev.lh3k.ima.tracker.core.LINK_OK
 import dev.lh3k.ima.tracker.core.Media
 import dev.lh3k.ima.tracker.core.Msg
 import dev.lh3k.ima.tracker.core.Session
 import dev.lh3k.ima.tracker.core.Signal
+import dev.lh3k.ima.tracker.core.Usage
 import dev.lh3k.ima.tracker.core.Worker
 import java.io.File
 import java.util.TimeZone
@@ -47,7 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val MIN_SESSION_MS = 5_000L
 
 /** How often the foreground app is looked up, and only while the screen is on. */
-private const val POLL_MS = 15_000L
+private const val POLL_MS = 5_000L
 private const val HEARTBEAT_MS = 30_000L
 
 /** How far back to look for the app that is already in front when watching starts. */
@@ -57,11 +60,6 @@ private const val NOTIFICATION = 1
 private const val UPDATE_FIRST_MS = 2 * 60 * 1000L
 private const val UPDATE_EVERY_MS = 6 * 60 * 60 * 1000L
 
-// UsageEvents.Event types, by number so they exist on every API level.
-private const val ACTIVITY_RESUMED = 1
-private const val SCREEN_NON_INTERACTIVE = 16
-private const val KEYGUARD_SHOWN = 17
-
 /**
  * The tracker. It runs on its own, with or without the settings screen, and
  * only while there is something to do: paused, signed out or with every
@@ -70,7 +68,7 @@ private const val KEYGUARD_SHOWN = 17
  * What wakes it:
  *  - media: callbacks from the system's media sessions, nothing in between;
  *  - the foreground app: Android has no callback for it, so the usage events
- *    are read every 15 seconds, and not at all while the screen is off;
+ *    are read every 5 seconds, and not at all while the screen is off;
  *  - one timer for the engine's next deadline, one 30 second heartbeat while
  *    something is live.
  *
@@ -98,7 +96,9 @@ class TrackerService : Service() {
 
   private var polling = false
   private var pollFrom = 0L
-  private var shown: String? = null
+  private var observed = Usage()
+  private var watchingSince = 0L
+  private var readFailed = false
   private var beating = false
   private var notified: String? = null
 
@@ -185,7 +185,7 @@ class TrackerService : Service() {
     val now = now()
     val out = mutableListOf<Session>()
     // What happened before the change is judged by the settings of the time.
-    catchUp(now, out)
+    if (config.background != engine.config.background) stopPolling(now, out) else catchUp(now, out)
     out += engine.handle(Signal.Settings(config), now)
     queue.offer(Msg.Settings(config.publicHistory))
     emit(out)
@@ -226,8 +226,16 @@ class TrackerService : Service() {
   }
 
   private val screen = object : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = wire()
+    override fun onReceive(context: Context, intent: Intent) {
+      wire()
+      // SCREEN_ON can arrive before the keyguard state changes. Some
+      // devices with no secure lock do not send a later USER_PRESENT.
+      handler.removeCallbacks(recheckScreen)
+      if (intent.action != Intent.ACTION_SCREEN_OFF && !polling) handler.postDelayed(recheckScreen, 1_000)
+    }
   }
+
+  private val recheckScreen = Runnable { wire() }
 
   private val ops by lazy { getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager }
   private val accessChanged = AppOpsManager.OnOpChangedListener { _, _ -> handler.post(::wire) }
@@ -237,70 +245,72 @@ class TrackerService : Service() {
   private fun startPolling(now: Long, out: MutableList<Session>) {
     if (polling) return
     polling = true
-    // Find the app that is already in front. Its past is not replayed: it
-    // counts from now, so nothing from before watching began is recorded.
-    var current: String? = null
-    events(now - LOOKBACK_MS, now) { type, pkg, _ ->
-      when (type) {
-        ACTIVITY_RESUMED -> current = pkg
-        SCREEN_NON_INTERACTIVE, KEYGUARD_SHOWN -> current = null
-      }
-    }
-    pollFrom = now
-    shown = null
-    feed(current, now, out)
+    watchingSince = now
+    observed = Usage()
+    pollFrom = now - LOOKBACK_MS
+    catchUp(now, out)
     handler.postDelayed(poll, POLL_MS)
   }
 
   private fun stopPolling(now: Long, out: MutableList<Session>) {
     if (!polling) return
-    catchUp(now, out)
     polling = false
     handler.removeCallbacks(poll)
-    feed(null, now, out)
+    observed = Usage()
+    readFailed = false
+    out += engine.handle(Signal.Focus(null), now)
+    out += engine.handle(Signal.Open(emptyList()), now)
   }
 
   private val poll = object : Runnable {
     override fun run() {
-      step(null)
+      if (!interactive() || !hasUsageAccess(this@TrackerService)) wire() else step(null)
       if (polling) handler.postDelayed(this, POLL_MS)
     }
   }
 
-  private inline fun events(from: Long, to: Long, each: (type: Int, pkg: String?, at: Long) -> Unit) {
-    val found = try {
-      usage.queryEvents(from, to)
-    } catch (e: Exception) {
-      null
-    } ?: return
-    val event = UsageEvents.Event()
-    while (found.hasNextEvent()) {
-      found.getNextEvent(event)
-      each(event.eventType, event.packageName, event.timeStamp)
-    }
-  }
-
-  /**
-   * Reads the foreground changes since the last read and gives them to the
-   * engine with the times they happened at, so a session starts when the app
-   * was opened, not when it was noticed.
-   */
   private fun catchUp(now: Long, out: MutableList<Session>) {
-    if (!polling) return
-    events(pollFrom, now) { type, pkg, at ->
-      when (type) {
-        ACTIVITY_RESUMED -> feed(pkg, at, out)
-        SCREEN_NON_INTERACTIVE, KEYGUARD_SHOWN -> feed(null, at, out)
+    if (!polling || now <= pollFrom) return
+    val background = engine.config.background
+    val found = runCatching { usage.queryEvents(pollFrom, now) }.getOrNull()
+    readFailed = found == null
+    val first = pollFrom < watchingSince
+    val event = UsageEvents.Event()
+    while (found != null && found.hasNextEvent() && found.getNextEvent(event)) {
+      if (!observed.accept(event.eventType, event.packageName, event.className, event.timeStamp, background)) continue
+      if (!first) feed(event.timeStamp.coerceIn(watchingSince, now), out)
+    }
+    // Some phones provide only aggregate usage, or deliver resume events
+    // late. Only a recent, newer last-use time may replace an observation.
+    if (observed.latest < now - POLL_MS) {
+      val from = maxOf(pollFrom, now - 30_000L)
+      val recent = runCatching { usage.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, from, now) }.getOrNull()
+        ?.filter { it.lastTimeUsed in from until now && it.lastTimeUsed > observed.latest }
+        ?.maxByOrNull { it.lastTimeUsed }
+      if (recent != null) {
+        readFailed = false
+        observed.accept(UsageEvents.Event.ACTIVITY_RESUMED, recent.packageName, null, recent.lastTimeUsed, background)
+        if (!first) feed(maxOf(watchingSince, recent.lastTimeUsed), out)
       }
     }
-    pollFrom = now
+    if (readFailed) {
+      // Never let a failed read keep an old app alive indefinitely.
+      observed = Usage()
+      feed(now, out)
+      pollFrom = now
+      return
+    }
+    if (first) feed(now, out)
+    pollFrom = maxOf(watchingSince, now - 30_000L)
   }
 
-  private fun feed(pkg: String?, at: Long, out: MutableList<Session>) {
-    if (pkg == shown && pkg != null) return
-    shown = pkg
+  private fun feed(at: Long, out: MutableList<Session>) {
     drain(at, out)
-    out += engine.handle(Signal.Focus(pkg?.let(::describe)), at)
+    out += engine.handle(Signal.Focus(observed.focused?.let(::describe)), at)
+    if (engine.config.background) {
+      val apps = observed.ongoing.mapNotNull(::describe)
+      out += engine.handle(Signal.Open(apps), at)
+    }
   }
 
   /** Lets every deadline up to a time fire, in order. */
@@ -375,15 +385,18 @@ class TrackerService : Service() {
     }
     beating = live
 
-    if (sessions.isNotEmpty()) {
-      val text = summary()
-      if (text != notified) (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION, notification(text))
-      publish()
-    }
+    if (sessions.isNotEmpty()) publish() else refreshNotification()
   }
 
-  /** Tells the settings screen what is live. Only called when that changed. */
-  private fun publish() = Status.write(this, engine.live(), link.get())
+  private fun refreshNotification() {
+    val text = summary()
+    if (text != notified) (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION, notification(text))
+  }
+
+  private fun publish() {
+    refreshNotification()
+    Status.write(this, engine.live(), link.get())
+  }
 
   /**
    * The name to show for a package, and whether it calls itself a game. Null
@@ -391,7 +404,7 @@ class TrackerService : Service() {
    * system surfaces that have no launcher icon.
    */
   private fun describe(pkg: String): Foreground? = names.getOrPut(pkg) {
-    if (pkg == packageName || pkg == home()) return@getOrPut null
+    if (pkg == packageName || pkg == home() || packageManager.getLaunchIntentForPackage(pkg) == null) return@getOrPut null
     try {
       val info = packageManager.getApplicationInfo(pkg, 0)
       @Suppress("DEPRECATION")
@@ -407,8 +420,19 @@ class TrackerService : Service() {
 
   private fun summary(): String {
     val live = engine.live()
-    if (live.isEmpty()) return "Nothing is being shared right now"
-    return live.joinToString(" · ") { it.title ?: it.name }
+    if (link.get() == LINK_NOT_REGISTERED) return "Open ima to reconnect this phone"
+    if (link.get() == LINK_OFFLINE) return "Offline · waiting to sync"
+    if (live.isNotEmpty()) return live.joinToString(" · ") {
+      if (it.background) "${it.name} (background)" else it.title ?: it.name
+    }
+    return when {
+      !engine.config.wantsForeground() -> "Waiting for music"
+      !hasUsageAccess(this) -> "Allow usage access for ima to share apps"
+      !interactive() -> "Waiting for unlock"
+      readFailed -> "Cannot read app usage · check usage access"
+      !engine.config.categories.apps -> "Waiting for a game"
+      else -> "Waiting for another app · keep it open for 5 seconds"
+    }
   }
 
   private fun createChannel() {

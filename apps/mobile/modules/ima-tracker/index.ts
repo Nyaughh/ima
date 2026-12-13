@@ -8,6 +8,7 @@ export type Config = {
   paused: boolean;
   categories: { music: boolean; apps: boolean; games: boolean };
   window_titles: boolean;
+  background: boolean;
   exclude: string[];
   games: string[];
   not_games: string[];

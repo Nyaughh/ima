@@ -38,6 +38,61 @@ class EngineTest {
   }
 
   @Test
+  fun `background is opt in, deduplicated and never has titles`() {
+    val window = Foreground("codex", "Codex", title = "private")
+    val open = Signal.Open(listOf(window, window, Foreground("secret", "Secret"), Foreground("firefox", "Firefox"), Foreground("game", "Game", true)))
+    assertTrue(play(engine(), listOf(T to open), T + MIN).isEmpty())
+    val e = engine(Config(background = true, windowTitles = true, exclude = listOf("secret"), categories = Categories(games = false)))
+    val out = play(e, listOf(T to app("firefox", "tab"), T to open, T + MIN to open), T + 2 * MIN)
+    assertEquals(2, out.size)
+    assertEquals("tab", out[0].title)
+    assertTrue(out[1].background && out[1].title == null)
+    assertEquals("codex", out[1].app)
+    assertEquals(out[1], sessionFromJson(out[1].toJson()))
+    assertEquals(e.config, configFromJson(e.config.toJson()))
+    val switched = e.handle(app("codex"), T + 3 * MIN)
+    assertEquals(out[1].id, switched.single().id)
+    assertEquals(T + 3 * MIN, switched.single().end)
+    e.handle(open, T + 3 * MIN)
+    e.tick(T + 4 * MIN)
+    assertEquals("firefox", e.live().single { it.background }.app)
+    assertEquals(1, e.handle(Signal.Open(emptyList()), T + 5 * MIN).size)
+    assertEquals(1, e.live().size)
+  }
+
+  @Test
+  fun `background respects idle and exclusions`() {
+    val e = engine(Config(background = true))
+    val open = Signal.Open(listOf(Foreground("editor", "Editor")))
+    play(e, listOf(T to open), T + MIN)
+    assertEquals(T + MIN, e.handle(Signal.Idle(T + MIN), T + 2 * MIN).single().end)
+    assertTrue(play(e, listOf(T + 2 * MIN to open), T + 3 * MIN).isEmpty())
+    play(e, listOf(T + 4 * MIN to Signal.Active, T + 4 * MIN to open), T + 5 * MIN)
+    assertEquals(1, e.handle(Signal.Settings(e.config.copy(exclude = listOf("editor"))), T + 6 * MIN).size)
+    assertNull(e.deadline())
+    assertTrue(e.live().isEmpty())
+  }
+
+  @Test
+  fun `overlapping usage reads recover late events without replaying older apps`() {
+    val usage = Usage()
+    assertTrue(usage.accept(1, "a", null, T, false))
+    assertTrue(!usage.accept(1, "a", null, T, false))
+    assertTrue(usage.accept(1, "b", null, T + 100, false))
+    assertTrue(!usage.accept(1, "a", null, T, false))
+    assertEquals("b", usage.focused)
+    assertTrue(!usage.accept(19, "a", "player", T + 200, false))
+    usage.accept(19, "a", "player", T + 200, true)
+    usage.accept(19, "a", "upload", T + 200, true)
+    usage.accept(20, "a", "player", T + 300, true)
+    assertEquals(listOf("a"), usage.ongoing)
+    usage.accept(20, "a", "upload", T + 400, true)
+    assertTrue(usage.ongoing.isEmpty())
+    usage.accept(17, null, null, T + 500, true)
+    assertNull(usage.focused)
+  }
+
+  @Test
   fun `an app counts once it has lasted and ends when focus moves`() {
     val out = play(engine(), listOf(T to app("code"), T + 60_000 to app("firefox")), T + 120_000)
     assertEquals(3, out.size)

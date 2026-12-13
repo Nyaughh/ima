@@ -306,7 +306,7 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
   const set = useCallback((change: Partial<Config>) => tracker.setConfig({ ...config, ...change }), [config]);
   const category = (name: keyof Config['categories']) => (on: boolean) => set({ categories: { ...config.categories, [name]: on } });
 
-  const status = config.paused ? 'Paused' : state.link === 1 ? 'Cannot reach ima right now' : !state.running ? 'Off' : live.length ? 'Sharing' : 'Nothing to share right now';
+  const status = config.paused ? 'Paused' : state.link === 1 ? 'Cannot reach ima right now' : !state.running ? 'Off' : live.length ? 'Sharing' : !access.usage && (config.categories.apps || config.categories.games) ? 'Allow usage access below' : 'Waiting for another app';
   const page = `${config.server}/u/${config.handle}`;
 
   const allowNotifications = async () => {
@@ -360,7 +360,7 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
             return (
               <View key={a.id}>
                 {i > 0 ? <View style={s.line} /> : null}
-                <Row s={s} label={`${d.verb} ${d.primary}`} detail={d.secondary} />
+                <Row s={s} label={a.background ? d.primary : `${d.verb} ${d.primary}`} detail={d.secondary} />
               </View>
             );
           })
@@ -375,6 +375,8 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
         <View style={s.line} />
         <Toggle {...toggles} label="Games" value={config.categories.games} onChange={category('games')} />
         <View style={s.line} />
+        <Toggle {...toggles} label="Background apps" value={config.background} onChange={(background) => set({ background })} />
+        <View style={s.line} />
         <Row s={s} label="Leave out apps" value={config.exclude.length ? String(config.exclude.length) : 'None'} onPress={onPick} />
         <View style={s.line} />
         <Toggle {...toggles} label="Pause everything" value={config.paused} onChange={(paused) => set({ paused })} />
@@ -382,7 +384,7 @@ function Settings({ s, c, state, onPick }: Shared & { state: TrackerState; onPic
 
       <Text style={s.heading}>Access</Text>
       <View style={s.group}>
-        <Row s={s} label="Usage access" detail="For apps and games" value={access.usage ? 'On' : 'Allow'} onPress={access.usage ? undefined : () => tracker.openSettings('usage')} />
+        <Row s={s} label="Usage access" detail={config.background ? 'Includes ongoing app services while unlocked' : 'For apps and games'} value={access.usage ? 'On' : 'Allow'} onPress={access.usage ? undefined : () => tracker.openSettings('usage')} />
         <View style={s.line} />
         {state.basic ? null : (
           <>

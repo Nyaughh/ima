@@ -1,7 +1,7 @@
 // How an activity reads, shared by the SVG card and the website widget so the
 // two always say the same thing.
 
-import type { Activity, Category, Range } from "./types.ts";
+import type { Activity, AppTotal, Category, Range } from "./types.ts";
 import type { IconName } from "./icons.ts";
 
 export const VERBS: Record<Category, string> = { music: "Listening to", game: "Playing", app: "Using" };
@@ -38,7 +38,15 @@ export function describe(a: Activity, now: number): Described {
   if (a.category === "music") {
     return { icon, verb, primary: a.title || a.name, secondary: [a.detail, a.title ? a.name : null].filter(Boolean).join(" · ") };
   }
-  return { icon, verb, primary: a.name, secondary: a.title || elapsed };
+  if (a.background) return { icon, verb: "Background", primary: a.name, secondary: `Background · ${duration(now - a.start)}` };
+  return { icon, verb, primary: a.name, secondary: a.title ? `${elapsed} · ${a.title}` : elapsed };
+}
+
+/** One row per app. Background time never contributes to screen time. */
+export function totalTime(a: AppTotal): string {
+  if (!a.backgroundMs) return duration(a.ms);
+  const compact = (ms: number) => ms < 60_000 ? "<1 min" : duration(ms);
+  return [a.ms ? compact(a.ms) : "", `Background ${compact(a.backgroundMs)}`].filter(Boolean).join(" · ");
 }
 
 /** What is shown when nothing is live. */

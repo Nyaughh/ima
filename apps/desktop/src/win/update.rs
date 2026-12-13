@@ -18,7 +18,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        mpsc, Arc,
     },
     time::Duration,
 };
@@ -29,7 +29,7 @@ use windows_sys::Win32::{
     Security::Cryptography::{
         BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptDestroyKey, BCryptFinishHash, BCryptHashData, BCryptImportKeyPair, BCryptOpenAlgorithmProvider, BCryptVerifySignature,
     },
-    UI::WindowsAndMessaging::PostMessageW,
+    UI::WindowsAndMessaging::{MessageBoxW, PostMessageW, IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO},
 };
 
 use super::{
@@ -59,48 +59,97 @@ pub fn clean_up() {
     }
 }
 
-/// Starts the thread. It posts `message` to `hwnd` once a new version is in
-/// place and the tracker should restart into it.
-pub fn spawn(hwnd: HWND, message: u32, state: PathBuf, enabled: Arc<AtomicBool>) {
-    let target = hwnd as isize;
-    let _ = std::thread::Builder::new().name("ima-update".into()).stack_size(256 * 1024).spawn(move || {
-        // Not at startup, when the machine has better things to do. A test
-        // that points at its own manifest does not want to wait.
-        std::thread::sleep(Duration::from_secs(if env::var_os("IMA_UPDATE_URL").is_some() { 2 } else { 90 }));
-        loop {
-            clean_up();
-            if enabled.load(Ordering::Relaxed) {
-                match install_newer(&state) {
-                    Ok(Some(version)) => {
-                        log(|| format!("updated to {version}; restarting"));
-                        unsafe { PostMessageW(target as HWND, message, 0, 0) };
-                        return;
-                    }
-                    Ok(None) => log(|| "update check: nothing newer".into()),
-                    Err(why) => log(|| format!("update check failed: {why}")),
-                }
-            }
-            std::thread::sleep(DAY);
-        }
-    });
+/// Manual checks share the automatic worker so two installs can never race.
+pub struct Checks {
+    request: mpsc::Sender<()>,
+    busy: Arc<AtomicBool>,
 }
 
-/// Puts a newer release in place of this program, if there is one.
-fn install_newer(state: &Path) -> Result<Option<String>, String> {
-    let url = env::var("IMA_UPDATE_URL").unwrap_or_else(|_| MANIFEST_URL.to_string());
-    let manifest = fetch_text(&url, 64 * 1024)?;
-    let Some(release) = release_for(&manifest, "windows") else { return Ok(None) };
+impl Checks {
+    pub fn busy(&self) -> bool {
+        self.busy.load(Ordering::Acquire)
+    }
+
+    pub fn check(&self) {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if self.request.send(()).is_err() {
+            self.busy.store(false, Ordering::Release);
+            notice("The updater could not start. Restart ima and try again.", MB_ICONWARNING);
+        }
+    }
+}
+
+fn notice(text: &str, flags: u32) -> i32 {
+    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("ima · Updates").as_ptr(), flags | MB_SETFOREGROUND) }
+}
+
+pub fn spawn(hwnd: HWND, message: u32, state: PathBuf, enabled: Arc<AtomicBool>) -> Checks {
+    let target = hwnd as isize;
+    let (request, rx) = mpsc::channel();
+    let busy = Arc::new(AtomicBool::new(false));
+    let checks = Checks { request, busy: busy.clone() };
+    let _ = std::thread::Builder::new().name("ima-update".into()).stack_size(256 * 1024).spawn(move || {
+        let mut delay = Duration::from_secs(if env::var_os("IMA_UPDATE_URL").is_some() { 2 } else { 90 });
+        loop {
+            let manual = match rx.recv_timeout(delay) {
+                Ok(()) => true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+            };
+            delay = DAY;
+            if !manual && (!enabled.load(Ordering::Relaxed) || busy.swap(true, Ordering::AcqRel)) {
+                continue;
+            }
+            clean_up();
+            let result = check_and_install(&state, manual, &enabled);
+            busy.store(false, Ordering::Release);
+            match result {
+                Ok(Some(version)) => {
+                    log(|| format!("updated to {version}; restarting"));
+                    unsafe { PostMessageW(target as HWND, message, 0, 0) };
+                    return;
+                }
+                Ok(None) => {}
+                Err(why) if manual => {
+                    notice(&format!("Could not update ima.\n\n{why}\n\nChoose Check for updates to try again."), MB_ICONWARNING);
+                }
+                Err(why) => log(|| format!("update check failed: {why}")),
+            }
+        }
+    });
+    checks
+}
+
+fn available(manifest: &str) -> Result<Option<Release>, String> {
+    let release = release_for(manifest, "windows").ok_or("No valid Windows release was found.")?;
     if !is_newer(&release.version, VERSION) {
         return Ok(None);
     }
-    // A release whose program reports an older version than its manifest
-    // would otherwise be installed again every day.
-    let marker = state.join("updated-to");
-    if fs::read_to_string(&marker).is_ok_and(|done| done.trim() == release.version) {
-        return Ok(None);
+    if release.size == 0 || release.size > MAX_SIZE || from_hex(&release.sig).is_none_or(|s| s.len() != 64) {
+        return Err("The Windows release has an invalid size or signature.".into());
     }
-    if release.size == 0 || release.size > MAX_SIZE {
-        return Err(format!("a release of {} bytes is not believable", release.size));
+    Ok(Some(release))
+}
+
+fn check_and_install(state: &Path, manual: bool, enabled: &AtomicBool) -> Result<Option<String>, String> {
+    let url = env::var("IMA_UPDATE_URL").unwrap_or_else(|_| MANIFEST_URL.to_string());
+    let manifest = fetch_text(&url, 64 * 1024)?;
+    let Some(release) = available(&manifest)? else {
+        if manual {
+            notice(&format!("ima {VERSION} is up to date."), MB_ICONINFORMATION);
+        }
+        return Ok(None);
+    };
+    let marker = state.join("updated-to");
+    if manual {
+        let prompt = format!("ima {} is available. You have {VERSION}.\n\nDownload the update and restart ima now?", release.version);
+        if notice(&prompt, MB_YESNO | MB_ICONINFORMATION) != IDYES {
+            return Ok(None);
+        }
+    } else if !enabled.load(Ordering::Relaxed) || fs::read_to_string(&marker).is_ok_and(|done| done.trim() == release.version) {
+        return Ok(None);
     }
 
     let exe = env::current_exe().map_err(|e| e.to_string())?;
@@ -232,6 +281,18 @@ mod tests {
         fs::write(&file, b"this stands in for a program").unwrap();
         let sha256 = to_hex(&sha256_file(&file).unwrap());
         (key, Release { version: "9.9.9".into(), url: String::new(), sha256, size: 28, sig }, file)
+    }
+
+    #[test]
+    fn checks_distinguish_current_newer_and_broken_releases() {
+        let manifest = |version: &str| serde_json::json!({
+            "version": version,
+            "windows": {"url": "https://example.org/ima.exe", "size": 100, "sha256": "ab".repeat(32), "sig": "cd".repeat(64)}
+        }).to_string();
+        assert_eq!(available(&manifest(VERSION)).unwrap(), None);
+        assert_eq!(available(&manifest("99.0.0")).unwrap().unwrap().version, "99.0.0");
+        assert!(available("{}").is_err());
+        assert!(available(&manifest("99.0.0").replace(&"cd".repeat(64), "")).is_err());
     }
 
     #[test]

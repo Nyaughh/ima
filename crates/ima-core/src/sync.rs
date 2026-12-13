@@ -425,7 +425,7 @@ mod tests {
     use std::sync::{mpsc, Mutex};
 
     fn session(id: &str, end: Option<u64>) -> Session {
-        Session { id: id.into(), category: Category::Music, app: "spotify.exe".into(), name: "Spotify".into(), title: Some("Plastic Love".into()), detail: None, start: 1000, end, art: None }
+        Session { id: id.into(), category: Category::Music, app: "spotify.exe".into(), name: "Spotify".into(), title: Some("Plastic Love".into()), detail: None, start: 1000, end, art: None, background: false }
     }
 
     #[test]

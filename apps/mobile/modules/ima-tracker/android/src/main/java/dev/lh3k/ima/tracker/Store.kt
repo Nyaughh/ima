@@ -46,7 +46,12 @@ class Store(context: Context) {
   private val configFile = File(dir, "config.json")
   private val keyFile = File(dir, "key")
 
-  fun config(): Config = runCatching { configFromJson(JSONObject(configFile.readText())) }.getOrNull() ?: Config()
+  private val basic = TrackerService.isBasic(context)
+
+  fun config(): Config {
+    val saved = runCatching { configFromJson(JSONObject(configFile.readText())) }.getOrNull() ?: Config()
+    return if (basic) saved.copy(categories = saved.categories.copy(music = false)) else saved
+  }
 
   fun save(config: Config) = replace(configFile, config.toJson().toString(2))
 

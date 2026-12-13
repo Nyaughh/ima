@@ -9,6 +9,7 @@ import org.json.JSONObject
 fun Session.toJson(): JSONObject = JSONObject().apply {
   put("id", id)
   put("category", category.wire)
+  if (background) put("background", true)
   put("app", app)
   put("name", name)
   title?.let { put("title", it) }
@@ -33,6 +34,7 @@ fun sessionFromJson(o: JSONObject): Session? {
     detail = if (o.isNull("detail")) null else o.optString("detail"),
     start = o.optLong("start"),
     end = if (o.isNull("end")) null else o.optLong("end"),
+    background = o.optBoolean("background", false),
     art = if (o.isNull("art")) null else o.optString("art"),
   )
 }
@@ -43,6 +45,7 @@ fun Config.toJson(): JSONObject = JSONObject().apply {
   put("paused", paused)
   put("categories", JSONObject().put("music", categories.music).put("apps", categories.apps).put("games", categories.games))
   put("window_titles", windowTitles)
+  put("background", background)
   put("exclude", JSONArray(exclude))
   put("games", JSONArray(games))
   put("not_games", JSONArray(notGames))
@@ -64,6 +67,7 @@ fun configFromJson(o: JSONObject): Config {
     handle = o.optString("handle", d.handle),
     paused = o.optBoolean("paused", d.paused),
     categories = Categories(c.optBoolean("music", true), c.optBoolean("apps", true), c.optBoolean("games", true)),
+    background = o.optBoolean("background", false),
     windowTitles = o.optBoolean("window_titles", d.windowTitles),
     exclude = list("exclude"),
     games = list("games"),

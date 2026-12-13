@@ -62,6 +62,72 @@ test("resending the same sync changes nothing", async () => {
   assert.equal(now.activities.length, 2);
 });
 
+test("one row across devices, focus wins, and overlapping time counts once", async () => {
+  const s = server();
+  await s.register();
+  await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: { name: "phone", platform: "android" } }, KEY);
+  s.clock.now += 600_000;
+  const pc = editor({ app: "WhatsApp.Root.exe", name: "WhatsApp Desktop", background: true, title: "private" });
+  const phone = editor({ app: "com.whatsapp", name: "WhatsApp", start: T0 + 120_000 });
+  const spotify = editor({ id: "spotify01", app: "spotify.exe", name: "Spotify", start: T0 + 60_000 });
+  const codex = editor({ id: "codex001", app: "codex.exe", name: "Codex", background: true });
+  await s.sync([pc, spotify, codex], [pc.id, spotify.id, codex.id]);
+  await s.sync([phone, { ...spotify, app: "com.spotify.music", start: T0 + 90_000 }], [phone.id, spotify.id], {}, OTHER_KEY);
+  const live = async () => ((await s.call("GET", "/u/aarin/now.json")).body as NowResponse).activities;
+  const rows = await live();
+  assert.equal(rows.length, 3);
+  assert.equal(rows.find((a) => a.name === "WhatsApp")?.start, phone.start);
+  assert.equal(rows.find((a) => a.name === "Spotify")?.start, spotify.start);
+  assert.equal(rows.at(-1)?.background, true);
+  const history = (await s.call("GET", "/u/aarin/history.json", undefined, KEY)).body as HistoryResponse;
+  assert.equal(history.apps.length, 3);
+  assert.equal(history.apps.find((a) => a.name.startsWith("WhatsApp"))?.backgroundMs, 120_000);
+  assert.equal(history.apps.find((a) => a.name === "Codex")?.backgroundMs, 600_000);
+  assert.equal(history.totalMs, 480_000 + 540_000);
+  await s.sync([], [], {}, OTHER_KEY);
+  const remaining = (await live()).find((a) => a.name === pc.name);
+  assert.equal(remaining?.background, true);
+  assert.equal(remaining?.title, null);
+});
+
+test("background windows survive the old row limits and respect display filters", async () => {
+  const s = server();
+  await s.register();
+  const apps = Array.from({ length: 24 }, (_, i) => editor({ id: "window00" + i, name: "Tool " + i, app: i + ".exe", background: true }));
+  assert.equal((await s.sync([...apps, editor()], [...apps.map((a) => a.id), editor().id])).status, 200);
+  s.clock.now += 65_000;
+  const card = async (query = "") => (await s.call("GET", "/u/aarin/card.svg" + query)).body as string;
+  assert.equal((await card()).match(/Background · 1 min/g)?.length, 24);
+  assert.match(await card("?max=1"), /Visual Studio Code/);
+  assert.doesNotMatch(await card("?max=1"), /Tool /);
+  assert.doesNotMatch(await card("?hide=app"), /Tool /);
+});
+
+test("a shared Spotify track merges across devices but different tracks are independent", async () => {
+  const s = server();
+  await s.register();
+  await s.call("POST", "/v1/register", { handle: "aarin", key: OTHER_KEY, device: { name: "phone", platform: "android" } }, KEY);
+  await s.sync([song()], ["song-0001"]);
+  const music = song({ app: "com.spotify.music" });
+  await s.sync([music], [music.id], {}, OTHER_KEY);
+  const live = async () => ((await s.call("GET", "/u/aarin/now.json")).body as NowResponse).activities;
+  assert.equal((await live()).length, 1);
+  await s.sync([{ ...music, id: "song-0002", title: "Another track" }], ["song-0002"], {}, OTHER_KEY);
+  assert.equal((await live()).length, 2);
+});
+
+test("background-only history keeps its own time, even across the start of the range", async () => {
+  const s = server();
+  await s.register();
+  const session = editor({ background: true, start: T0 - 4 * 86_400_000 });
+  await s.sync([session], [session.id], { settings: { public_history: true } });
+  const history = (await s.call("GET", "/u/aarin/history.json")).body as HistoryResponse;
+  assert.equal(history.totalMs, 0);
+  assert.equal(history.apps[0].backgroundMs, 12 * 3_600_000);
+  assert.equal(history.sessions[0].background, true);
+  assert.match((await s.call("GET", "/u/aarin/card.svg?layout=today")).body as string, /Background 12h 00m/);
+});
+
 test("a device that stops checking in is no longer live", async () => {
   const s = server();
   await s.register();

@@ -17,6 +17,8 @@ pub struct Config {
     /// Share the titles of app windows. Off by default: titles carry file
     /// names, page titles and the like.
     pub window_titles: bool,
+    /// Share open windows outside focus. Requires separate consent.
+    pub background: bool,
     /// Apps that are never tracked in any category, by exe name or media
     /// source id.
     pub exclude: Vec<String>,
@@ -53,6 +55,7 @@ impl Default for Config {
             paused: false,
             categories: Categories::default(),
             window_titles: false,
+            background: false,
             exclude: Vec::new(),
             games: Vec::new(),
             not_games: Vec::new(),

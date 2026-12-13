@@ -7,7 +7,7 @@
 //!   - "still here"          -> a 30 s timer, only while something is live
 //!   - a settings file edit  -> a change notification on the settings folder
 //!   - a new release         -> the update thread, which wakes once a day
-//! With every switch off, or nothing happening, the process is fully asleep.
+//!   - open windows         -> a 5 s snapshot, only while background sharing is enabled
 
 use std::{
     cell::RefCell,
@@ -79,12 +79,14 @@ const WINEVENT_OUTOFCONTEXT: u32 = 0;
 const WINEVENT_SKIPOWNPROCESS: u32 = 2;
 const PBT_APMSUSPEND: usize = 4;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
+const WTS_SESSION_LOCK: usize = 7;
 const WTS_SESSION_UNLOCK: usize = 8;
 
 const TIMER_DEADLINE: usize = 1;
 const TIMER_BEAT: usize = 2;
 const TIMER_RETURN: usize = 3;
 const TIMER_RELOAD: usize = 4;
+const TIMER_OPEN: usize = 5;
 
 /// Shorter stretches than this are never recorded.
 const MIN_SESSION_MS: u64 = 5_000;
@@ -110,6 +112,9 @@ const ID_PAIR: usize = 14;
 const ID_UPDATE: usize = 15;
 const ID_HELP: usize = 16;
 const ID_FORGET: usize = 17;
+const ID_BACKGROUND: usize = 18;
+const ID_CHECK: usize = 19;
+const ID_RELEASES: usize = 20;
 const ID_UNHIDE: usize = 1000;
 
 struct App {
@@ -139,11 +144,14 @@ struct App {
     last_app: Option<Foreground>,
     names: HashMap<String, String>,
     beating: bool,
+    locked: bool,
+    suspended: bool,
     icons: [HICON; 2],
     tip: String,
     taskbar_created: u32,
     /// Read by the update thread.
     auto_update: Arc<AtomicBool>,
+    checks: update::Checks,
     /// A new version is in place: start it once this one has shut down.
     restart: bool,
 }
@@ -169,6 +177,9 @@ fn idle_ms() -> u64 {
 }
 
 fn describe(s: &Session) -> String {
+    if s.background {
+        return format!("{} (background)", s.name);
+    }
     match s.category {
         Category::Music => format!("Listening to {}", s.title.as_deref().unwrap_or(&s.name)),
         Category::Game => format!("Playing {}", s.name),
@@ -258,6 +269,7 @@ impl App {
     }
 
     fn on_focus(&mut self, hwnd: HWND) {
+        if self.locked || self.suspended || !self.cfg.is_set_up() || !self.cfg.wants_foreground() { return; }
         let read = foreground::read(hwnd, &mut self.names);
         self.focus_hwnd = if read.is_some() { hwnd } else { null_mut() };
         self.focus_pid = read.as_ref().map_or(0, |(_, pid)| *pid);
@@ -265,16 +277,34 @@ impl App {
         let fg = read.map(|(fg, _)| fg);
         if let Some(fg) = &fg {
             self.last_app = Some(fg.clone());
-            if !fg.path.is_empty() && !self.pictures.contains_key(&fg.exe) {
-                // Read once per program, ahead of any session that may need it.
-                if self.pictures.len() > 500 {
-                    self.pictures.clear();
-                }
-                self.pictures.insert(fg.exe.clone(), None);
-                let _ = self.art.send((fg.exe.clone(), fg.path.clone()));
-            }
+            self.request_icon(fg);
         }
         self.signal(Signal::Foreground(fg));
+        self.scan();
+    }
+
+    fn request_icon(&mut self, fg: &Foreground) {
+        if !fg.path.is_empty() && !self.pictures.contains_key(&fg.exe) {
+            if self.pictures.len() > 500 {
+                self.pictures.clear();
+            }
+            self.pictures.insert(fg.exe.clone(), None);
+            let _ = self.art.send((fg.exe.clone(), fg.path.clone()));
+        }
+    }
+
+    fn scan(&mut self) {
+        if !self.cfg.background || !self.cfg.is_set_up() || !self.cfg.wants_foreground() || self.locked || self.suspended || self.engine.is_idle() {
+            return;
+        }
+        let apps = foreground::open(&mut self.names);
+        for app in &apps {
+            let category = if games::classify(app, &self.cfg).is_some() { Category::Game } else { Category::App };
+            if self.cfg.category_on(category) && !self.cfg.is_excluded(&app.exe) {
+                self.request_icon(app);
+            }
+        }
+        self.signal(Signal::Open(apps));
     }
 
     /// Title changes are only listened for while titles are shared, and only
@@ -310,6 +340,13 @@ impl App {
                 KillTimer(self.hwnd, TIMER_RETURN);
             }
             self.watch_title();
+            if want_focus && self.cfg.background {
+                SetTimer(self.hwnd, TIMER_OPEN, 5_000, None);
+                self.scan();
+            } else {
+                KillTimer(self.hwnd, TIMER_OPEN);
+                self.signal(Signal::Open(Vec::new()));
+            }
         }
         let want_media = self.cfg.is_set_up() && self.cfg.wants_media();
         if want_media != self.media_on {
@@ -444,11 +481,13 @@ impl App {
     }
 
     fn on_sleep(&mut self) {
+        self.suspended = true;
         let out = self.engine.stop(now_ms());
         self.after(out);
     }
 
     fn on_wake(&mut self) {
+        self.suspended = false;
         if !self.focus_hook.is_null() {
             self.on_focus(foreground::current());
         }
@@ -479,6 +518,7 @@ impl App {
         menu.item(ID_MUSIC, "Music", cfg.categories.music);
         menu.item(ID_APPS, "Apps", cfg.categories.apps);
         menu.item(ID_GAMES, "Games", cfg.categories.games);
+        menu.item(ID_BACKGROUND, "Background apps", cfg.background);
         menu.item(ID_TITLES, "Window titles", cfg.window_titles);
         menu.separator();
 
@@ -507,6 +547,12 @@ impl App {
         menu.item(ID_PAUSE, "Pause", cfg.paused);
         menu.item(ID_SHARE, "Share history", cfg.public_history);
         menu.item(ID_AUTOSTART, "Start with Windows", autostart::is_on());
+        if self.checks.busy() {
+            menu.label("Checking for updates…");
+        } else {
+            menu.item(ID_CHECK, "Check for updates", false);
+        }
+        menu.item(ID_RELEASES, "View releases", false);
         menu.item(ID_UPDATE, "Update automatically", cfg.auto_update);
         menu.separator();
         if self.needs_setup() {
@@ -529,9 +575,12 @@ impl App {
             ID_MUSIC => cfg.categories.music ^= true,
             ID_APPS => cfg.categories.apps ^= true,
             ID_GAMES => cfg.categories.games ^= true,
+            ID_BACKGROUND => cfg.background ^= true,
             ID_TITLES => cfg.window_titles ^= true,
             ID_PAUSE => cfg.paused ^= true,
             ID_SHARE => cfg.public_history ^= true,
+            ID_CHECK => return self.checks.check(),
+            ID_RELEASES => return open("https://github.com/Nyaughh/ima/releases"),
             ID_UPDATE => cfg.auto_update ^= true,
             ID_HIDE_APP => {
                 if let Some(app) = &self.last_app {
@@ -702,6 +751,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let out = app.engine.tick(now_ms());
                     app.after(out);
                 }
+                TIMER_OPEN => app.scan(),
                 TIMER_BEAT => app.on_beat(),
                 TIMER_RETURN => app.on_return_check(),
                 TIMER_RELOAD => {
@@ -759,10 +809,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             1
         }
         WM_WTSSESSION_CHANGE => {
-            // Locking moves focus to the lock screen, which already ends app
-            // use; unlocking does not always report focus coming back.
-            if wparam == WTS_SESSION_UNLOCK {
-                with_app(App::on_wake);
+            if wparam == WTS_SESSION_LOCK {
+                with_app(|app| {
+                    app.locked = true;
+                    app.signal(Signal::Foreground(None));
+                    app.signal(Signal::Open(Vec::new()));
+                });
+            } else if wparam == WTS_SESSION_UNLOCK {
+                with_app(|app| {
+                    app.locked = false;
+                    app.on_wake();
+                });
             }
             0
         }
@@ -852,6 +909,8 @@ pub fn run(paths: Paths) {
         });
 
         let icons = [icon::make(false), icon::make(true)];
+        let auto_update = Arc::new(AtomicBool::new(cfg.auto_update));
+        let checks = update::spawn(hwnd, WM_UPDATED, paths.state.clone(), auto_update.clone());
         let mut app = App {
             hwnd,
             paths,
@@ -874,14 +933,16 @@ pub fn run(paths: Paths) {
             last_app: None,
             names: HashMap::new(),
             beating: false,
+            locked: false,
+            suspended: false,
             icons,
             tip: String::new(),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
-            auto_update: Arc::new(AtomicBool::new(false)),
+            auto_update,
+            checks,
             restart: false,
         };
-        app.auto_update.store(app.cfg.auto_update, Ordering::Relaxed);
-        update::spawn(hwnd, WM_UPDATED, app.paths.state.clone(), app.auto_update.clone());
+
         tray::add(hwnd, WM_TRAY, app.icons[usize::from(!app.cfg.paused)], "ima");
         WTSRegisterSessionNotification(hwnd, 0);
         watch_settings(hwnd, &app.paths);

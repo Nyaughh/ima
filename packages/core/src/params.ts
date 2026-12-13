@@ -32,7 +32,7 @@ export function displayOptions(q: Params): DisplayOptions {
     .split(",")
     .map((s) => s.trim())
     .filter((s): s is Category => (CATEGORIES as readonly string[]).includes(s));
-  const max = /^\d$/.test(q.max ?? "") ? Math.max(1, Number(q.max)) : layout === "today" ? 5 : 3;
+  const max = /^\d{1,3}$/.test(q.max ?? "") ? Math.max(1, Number(q.max)) : layout === "today" ? 5 : 128;
   const width = /^\d{3}$/.test(q.width ?? "") ? Math.min(600, Math.max(260, Number(q.width))) : 460;
   return { layout, title: String(q.title ?? "").slice(0, 60), hideTitle: flag(q.hide_title), hide, max, range, width, pictures: q.art !== "0" && q.art !== "false" };
 }
@@ -43,6 +43,6 @@ const ORDER: Record<Category, number> = { game: 0, music: 1, app: 2 };
 export function visible(activities: Activity[], o: DisplayOptions): Activity[] {
   return activities
     .filter((a) => !o.hide.includes(a.category))
-    .sort((a, b) => (ORDER[a.category] ?? 9) - (ORDER[b.category] ?? 9) || b.start - a.start)
+    .sort((a, b) => Number(!!a.background) - Number(!!b.background) || (ORDER[a.category] ?? 9) - (ORDER[b.category] ?? 9) || b.start - a.start)
     .slice(0, o.max);
 }

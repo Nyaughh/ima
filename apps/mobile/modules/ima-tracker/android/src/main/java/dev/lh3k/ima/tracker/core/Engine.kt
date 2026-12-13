@@ -24,7 +24,7 @@ private class Want(val category: Category, val app: String, val name: String, va
   fun start(now: Long) = Session(Ids.sessionId(now), category, app, name, title, detail, now, null)
 }
 
-/** One thing that can be live at a time. There are two: what has focus (an app or a game) and what is playing. */
+/** A single activity, pending or live. */
 private class Slot {
   var live: Session? = null
 
@@ -99,35 +99,47 @@ class Engine(config: Config, private val minMs: Long) {
   private var media: Media? = null
   private val focus = Slot()
   private val music = Slot()
+  private val background = mutableMapOf<String, Slot>()
   private var titleChanged = false
   private var titleSentAt = 0L
 
   /** Sessions that are live right now. */
-  fun live(): List<Session> = listOfNotNull(focus.live, music.live)
+  fun live(): List<Session> = listOfNotNull(focus.live, music.live) + background.values.mapNotNull { it.live }
 
   /** When [tick] next has something to do, if ever. The platform sleeps until then. */
   fun deadline(): Long? =
-    listOfNotNull(focus.deadline(minMs), music.deadline(minMs), if (titleChanged) titleSentAt + TITLE_EVERY_MS else null).minOrNull()
+    listOfNotNull(focus.deadline(minMs), music.deadline(minMs), background.values.mapNotNull { it.deadline(minMs) }.minOrNull(),
+      if (titleChanged) titleSentAt + TITLE_EVERY_MS else null).minOrNull()
 
   /** Feeds one signal in. Returns the sessions that started, changed or ended as a result, ready to queue for upload. */
   fun handle(signal: Signal, now: Long): List<Session> {
     val out = mutableListOf<Session>()
     when (signal) {
       is Signal.Focus -> foreground = signal.foreground
+      is Signal.Open -> open(signal.apps, now, out)
       is Signal.Title -> foreground = foreground?.copy(title = signal.title)
       is Signal.Playing -> media = signal.media
       is Signal.Idle -> {
         idle = true
+        open(emptyList(), signal.since, out)
         // A game keeps going: controllers do not count as input.
         if (focus.live?.category == Category.APP) focus.stop(signal.since, out)
       }
       Signal.Active -> idle = false
       is Signal.Settings -> {
         config = signal.config
+        background.values.removeAll { slot ->
+          val stop = !config.background || listOfNotNull(slot.live, slot.next).any { !allowed(it) }
+          if (stop) slot.stop(now, out)
+          stop
+        }
         // Whatever the new settings no longer allow ends now, not after a
         // grace period, and what the platform had reported for a source that
         // is now off is forgotten.
-        if (!config.wantsForeground()) foreground = null
+        if (!config.wantsForeground()) {
+          foreground = null
+          idle = false
+        }
         if (!config.wantsMedia()) media = null
         for (slot in listOf(focus, music)) {
           if (slot.live?.let { !allowed(it) } == true) slot.stop(now, out)
@@ -150,6 +162,7 @@ class Engine(config: Config, private val minMs: Long) {
     val out = mutableListOf<Session>()
     focus.stop(now, out)
     music.stop(now, out)
+    open(emptyList(), now, out)
     foreground = null
     media = null
     idle = false
@@ -161,6 +174,10 @@ class Engine(config: Config, private val minMs: Long) {
     val before = focus.live?.id
     focus.tick(now, minMs, out)
     music.tick(now, minMs, out)
+    background.remove(foreground?.app)?.stop(now, out)
+    background.values.forEach { it.tick(now, minMs, out) }
+    // A background session can settle while focus is still flickering.
+    if (background[focus.live?.app]?.live != null) focus.end(now, out)
 
     if (focus.live?.id != before) {
       // A new session went out with its title; start the clock again.
@@ -180,15 +197,37 @@ class Engine(config: Config, private val minMs: Long) {
     else -> null
   }
 
+  /** One slot per app, even if it has multiple ongoing services. */
+  private fun open(apps: List<Foreground>, now: Long, out: MutableList<Session>) {
+    val previous = background.toMutableMap()
+    background.clear()
+    if (config.background && config.wantsForeground() && !idle) {
+      for (app in apps) {
+        if (app.app == foreground?.app || app.app in background) continue
+        val want = wantApp(app, true) ?: continue
+        val slot = previous.remove(app.app) ?: Slot()
+        if (slot.live?.let { !want.continues(it) } == true) slot.stop(now, out)
+        slot.set(want, now)
+        slot.next = slot.next?.copy(background = true)
+        background[app.app] = slot
+        if (background.size == 126) break // Reserve focus and music within the server limit.
+      }
+    }
+    previous.values.forEach { it.stop(now, out) }
+  }
+
   /** The privacy rule for what has focus. */
   private fun wantFocus(): Want? {
-    val fg = foreground ?: return null
+    return wantApp(foreground ?: return null, false)
+  }
+
+  private fun wantApp(fg: Foreground, background: Boolean): Want? {
     if (config.isExcluded(fg.app)) return null
     // A game is a game: with games off it is not reported as an app instead.
     val game = gameName(fg)
     val category = if (game != null) Category.GAME else Category.APP
     if (!config.categoryOn(category) || (idle && category == Category.APP)) return null
-    val title = if (category == Category.APP && config.windowTitles && fg.title.isNotEmpty()) fg.title else null
+    val title = if (!background && category == Category.APP && config.windowTitles && fg.title.isNotEmpty()) fg.title else null
     return Want(category, fg.app, game ?: fg.name, title, null)
   }
 

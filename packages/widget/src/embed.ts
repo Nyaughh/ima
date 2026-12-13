@@ -5,7 +5,7 @@
 //   <ima-now user="you" theme="cute" layout="compact"></ima-now>
 
 import { createClient, ImaError } from "@ima/client";
-import { awayLine, describe, displayOptions, duration, iconSvg, RANGE_TITLES, visible, type Activity, type DisplayOptions, type HistoryResponse, type IconName, type NowResponse, type Params } from "@ima/core";
+import { awayLine, describe, displayOptions, duration, iconSvg, RANGE_TITLES, totalTime, visible, type Activity, type DisplayOptions, type HistoryResponse, type IconName, type NowResponse, type Params } from "@ima/core";
 import { resolveTheme, THEME_PARAMS } from "@ima/themes";
 
 const script = document.currentScript as HTMLScriptElement | null;
@@ -35,6 +35,7 @@ img.p{flex:none;width:32px;height:32px;border-radius:5px;object-fit:cover}
 .o b{font-size:13.5px;font-weight:600;color:var(--text)}
 .a{margin-top:12px}
 .a div{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.a .m{flex:none}
 .a i{display:block;height:4px;margin-top:5px;border-radius:2px;background:var(--soft)}
 .a i i{margin:0;background:var(--accent)}
 `;
@@ -80,7 +81,7 @@ function drawNow(data: NowResponse, o: DisplayOptions): HTMLElement {
     if (a) {
       const d = describe(a, now);
       box.append(picture(a, o) ?? icon(d.icon));
-      line.append(`${d.verb} `, el("b", "", d.primary), d.secondary ? ` · ${d.secondary}` : "");
+      line.append(`${a.background ? "" : d.verb + " "}`, el("b", "", d.primary), d.secondary ? ` · ${d.secondary}` : "");
     } else {
       const away = awayLine(data.lastSeen, now);
       box.append(icon("clock"));
@@ -117,14 +118,14 @@ function drawToday(data: HistoryResponse, o: DisplayOptions): HTMLElement {
   if (!o.hideTitle) box.append(heading(o.title || RANGE_TITLES[data.range], apps.length ? duration(o.hide.length ? shown : data.totalMs) : ""));
   if (!apps.length) box.append(el("div", "x", "Nothing tracked yet"));
 
-  const most = Math.max(...apps.map((a) => a.ms), 1);
+  const most = Math.max(...apps.map((a) => a.ms + (a.backgroundMs ?? 0)), 1);
   for (const a of apps) {
     const row = el("div", "a");
     const top = el("div");
-    top.append(el("span", "x", a.name), el("span", "m", duration(a.ms)));
+    top.append(el("span", "x", a.name), el("span", "m", totalTime(a)));
     const track = el("i");
     const fill = el("i");
-    fill.style.width = `${Math.max(1, (a.ms / most) * 100)}%`;
+    fill.style.width = `${Math.max(1, ((a.ms + (a.backgroundMs ?? 0)) / most) * 100)}%`;
     track.append(fill);
     row.append(top, track);
     box.append(row);

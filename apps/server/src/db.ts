@@ -103,6 +103,7 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS signup_marks_mark ON signup_marks(mark, at)`,
   // A session's picture: an app icon or a track cover, by its name in `art`.
   `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS art TEXT`,
+  `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS background BOOLEAN NOT NULL DEFAULT FALSE`,
   `CREATE TABLE IF NOT EXISTS art (
     user_id BIGINT NOT NULL REFERENCES users(id),
     id TEXT NOT NULL,

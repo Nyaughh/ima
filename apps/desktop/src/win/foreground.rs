@@ -1,14 +1,14 @@
-//! Reading which app a window belongs to. Called only when Windows tells us
-//! the foreground window changed.
+//! Identify the focused window and, when enabled, open application windows.
 
 use std::{collections::HashMap, ffi::c_void, ptr::null_mut};
 
 use ima_core::Foreground;
 use windows_sys::Win32::{
+    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
     Foundation::{CloseHandle, BOOL, HWND, LPARAM},
     Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
     System::Threading::{GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
-    UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId},
+    UI::WindowsAndMessaging::{EnumWindows, GetWindowLongW, GetWindow, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, IsWindowVisible, EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId},
 };
 
 use super::util::{from_wide, wide};
@@ -103,6 +103,10 @@ fn stem(exe: &str) -> String {
 /// for our own windows and for anything we are not allowed to look at.
 /// `names` caches display names so a file's properties are read once.
 pub fn read(hwnd: HWND, names: &mut HashMap<String, String>) -> Option<(Foreground, u32)> {
+    identify(hwnd, names, true)
+}
+
+fn identify(hwnd: HWND, names: &mut HashMap<String, String>, focused: bool) -> Option<(Foreground, u32)> {
     if hwnd.is_null() {
         return None;
     }
@@ -129,7 +133,31 @@ pub fn read(hwnd: HWND, names: &mut HashMap<String, String>) -> Option<(Foregrou
         return None;
     }
     let name = names.entry(path.clone()).or_insert_with(|| described_name(&path).unwrap_or_else(|| stem(&exe))).clone();
-    Some((Foreground { exe, path, name, title: window_title(hwnd) }, pid))
+    Some((Foreground { exe, path, name, title: if focused { window_title(hwnd) } else { String::new() } }, pid))
+}
+
+/// Visible top-level windows include minimized apps. Skip tool palettes,
+/// overlays, owned dialogs and cloaked shell windows, and never read titles.
+pub fn open(names: &mut HashMap<String, String>) -> Vec<Foreground> {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let owned = !GetWindow(hwnd, GW_OWNER).is_null();
+        if style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || (owned && style & WS_EX_APPWINDOW == 0) {
+            return 1;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4);
+        if cloaked == 0 {
+            (*(data as *mut Vec<HWND>)).push(hwnd);
+        }
+        1
+    }
+    let mut windows = Vec::<HWND>::new();
+    unsafe { EnumWindows(Some(collect), &mut windows as *mut _ as LPARAM) };
+    windows.into_iter().filter_map(|hwnd| identify(hwnd, names, false).map(|(app, _)| app)).collect()
 }
 
 pub fn current() -> HWND {

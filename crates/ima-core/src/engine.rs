@@ -5,6 +5,7 @@
 //! The engine is pure. It is given the time, never reads a clock, and never
 //! does I/O, which is what lets the rule be tested exhaustively.
 
+use std::collections::BTreeMap;
 use crate::{games, id, Category, Config, Foreground, Media, Session, Signal};
 
 /// While focus flickers between windows without settling, the last settled
@@ -31,12 +32,11 @@ impl Want {
     }
 
     fn start(self, now: u64) -> Session {
-        Session { id: id::session_id(now), category: self.category, app: self.app, name: self.name, title: self.title, detail: self.detail, start: now, end: None, art: None }
+        Session { id: id::session_id(now), category: self.category, app: self.app, name: self.name, title: self.title, detail: self.detail, start: now, end: None, art: None, background: false }
     }
 }
 
-/// One thing that can be live at a time. There are two: what has focus (an
-/// app or a game) and what is playing.
+/// A single activity, pending or live.
 #[derive(Default)]
 struct Slot {
     live: Option<Session>,
@@ -116,13 +116,14 @@ pub struct Engine {
     idle: bool,
     focus: Slot,
     music: Slot,
+    background: BTreeMap<String, Slot>,
     title_changed: bool,
     title_sent_at: u64,
 }
 
 impl Engine {
     pub fn new(cfg: Config, min_ms: u64) -> Self {
-        Self { cfg, min_ms, foreground: None, media: None, idle: false, focus: Slot::default(), music: Slot::default(), title_changed: false, title_sent_at: 0 }
+        Self { cfg, min_ms, foreground: None, media: None, idle: false, focus: Slot::default(), music: Slot::default(), background: BTreeMap::new(), title_changed: false, title_sent_at: 0 }
     }
 
     pub fn config(&self) -> &Config {
@@ -135,14 +136,15 @@ impl Engine {
 
     /// Sessions that are live right now.
     pub fn live(&self) -> impl Iterator<Item = &Session> {
-        self.focus.live.iter().chain(self.music.live.iter())
+        self.focus.live.iter().chain(self.music.live.iter()).chain(self.background.values().filter_map(|s| s.live.as_ref()))
     }
 
     /// When [`Engine::tick`] next has something to do, if ever. The platform
     /// sleeps until then; there is no polling.
     pub fn deadline(&self) -> Option<u64> {
         let title = self.title_changed.then_some(self.title_sent_at + TITLE_EVERY_MS);
-        [self.focus.deadline(self.min_ms), self.music.deadline(self.min_ms), title].into_iter().flatten().min()
+        [self.focus.deadline(self.min_ms), self.music.deadline(self.min_ms), title].into_iter().flatten()
+            .chain(self.background.values().filter_map(|s| s.deadline(self.min_ms))).min()
     }
 
     /// Feeds one signal in. Returns the sessions that started, changed or
@@ -151,6 +153,7 @@ impl Engine {
         let mut out = Vec::new();
         match signal {
             Signal::Foreground(fg) => self.foreground = fg,
+            Signal::Open(apps) => self.open(apps, now, &mut out),
             Signal::Title(title) => {
                 if let Some(fg) = &mut self.foreground {
                     fg.title = title;
@@ -159,6 +162,7 @@ impl Engine {
             Signal::Media(media) => self.media = media,
             Signal::Idle { since } => {
                 self.idle = true;
+                self.open(Vec::new(), since, &mut out);
                 // A game keeps going: controllers do not count as input.
                 if self.focus.live.as_ref().is_some_and(|s| s.category == Category::App) {
                     self.focus.stop(since, &mut out);
@@ -167,11 +171,19 @@ impl Engine {
             Signal::Active => self.idle = false,
             Signal::Config(cfg) => {
                 self.cfg = cfg;
+                self.background.retain(|_, slot| {
+                    if self.cfg.background && slot.live.iter().chain(&slot.next).all(|s| allowed(&self.cfg, s)) {
+                        return true;
+                    }
+                    slot.stop(now, &mut out);
+                    false
+                });
                 // Whatever the new settings no longer allow ends now, not
                 // after a grace period, and what the platform had reported for
                 // a source that is now off is forgotten.
                 if !self.cfg.wants_foreground() {
                     self.foreground = None;
+                    self.idle = false;
                 }
                 if !self.cfg.wants_media() {
                     self.media = None;
@@ -205,6 +217,7 @@ impl Engine {
         let mut out = Vec::new();
         self.focus.stop(now, &mut out);
         self.music.stop(now, &mut out);
+        self.open(Vec::new(), now, &mut out);
         self.foreground = None;
         self.media = None;
         self.idle = false;
@@ -216,6 +229,19 @@ impl Engine {
         let before = self.focus.live.as_ref().map(|s| s.id.clone());
         self.focus.tick(now, self.min_ms, out);
         self.music.tick(now, self.min_ms, out);
+        // When focus flickers for longer than the minimum, a background
+        // session may settle before the next focused window does.
+        self.background.retain(|app, slot| {
+            if self.foreground.as_ref().is_some_and(|fg| fg.exe == *app) {
+                slot.stop(now, out);
+                return false;
+            }
+            slot.tick(now, self.min_ms, out);
+            if slot.live.is_some() && self.focus.live.as_ref().is_some_and(|s| s.app == *app) {
+                self.focus.end(now, out);
+            }
+            true
+        });
 
         if self.focus.live.as_ref().map(|s| &s.id) != before.as_ref() {
             // A new session went out with its title; start the clock again.
@@ -230,9 +256,40 @@ impl Engine {
         }
     }
 
+    /// One slot per executable, regardless of how many windows it owns.
+    /// Only the focused window can ever supply a title.
+    fn open(&mut self, apps: Vec<Foreground>, now: u64, out: &mut Vec<Session>) {
+        let mut previous = std::mem::take(&mut self.background);
+        if self.cfg.background && self.cfg.wants_foreground() && !self.idle {
+            for app in apps {
+                if self.foreground.as_ref().is_some_and(|fg| fg.exe == app.exe) || self.background.contains_key(&app.exe) {
+                    continue;
+                }
+                let Some(want) = self.want_app(&app, true) else { continue };
+                let mut slot = previous.remove(&app.exe).unwrap_or_default();
+                if slot.live.as_ref().is_some_and(|s| !want.continues(s)) {
+                    slot.stop(now, out);
+                }
+                slot.set(Some(want), now);
+                if let Some(s) = &mut slot.next {
+                    s.background = true;
+                }
+                self.background.insert(app.exe, slot);
+                // Reserve a slot each for focus and music within the server limit.
+                if self.background.len() == 126 { break; }
+            }
+        }
+        for slot in previous.values_mut() {
+            slot.stop(now, out);
+        }
+    }
+
     /// The privacy rule for what has focus.
     fn want_focus(&self) -> Option<Want> {
-        let fg = self.foreground.as_ref()?;
+        self.want_app(self.foreground.as_ref()?, false)
+    }
+
+    fn want_app(&self, fg: &Foreground, background: bool) -> Option<Want> {
         if self.cfg.is_excluded(&fg.exe) {
             return None;
         }
@@ -242,7 +299,7 @@ impl Engine {
         if !self.cfg.category_on(category) || (self.idle && category == Category::App) {
             return None;
         }
-        let title = (category == Category::App && self.cfg.window_titles && !fg.title.is_empty()).then(|| fg.title.clone());
+        let title = (!background && category == Category::App && self.cfg.window_titles && !fg.title.is_empty()).then(|| fg.title.clone());
         Some(Want { category, app: fg.exe.clone(), name: game.unwrap_or_else(|| fg.name.clone()), title, detail: None })
     }
 
@@ -312,6 +369,48 @@ mod tests {
         }
         drain(e, until, &mut out);
         out
+    }
+
+    #[test]
+    fn background_is_opt_in_deduplicated_and_never_has_titles() {
+        let window = |exe: &str| Foreground { exe: exe.into(), path: String::new(), name: exe.into(), title: "private".into() };
+        let open = || Signal::Open(vec![window("codex.exe"), window("codex.exe"), window("secret.exe"), window("firefox.exe"), window("osu!.exe")]);
+        let mut off = engine(|_| {});
+        assert!(play(&mut off, vec![(T, open())], T + MIN).is_empty());
+        let mut e = engine(|c| {
+            c.background = true;
+            c.window_titles = true;
+            c.exclude.push("secret.exe".into());
+            c.categories.games = false;
+        });
+        let out = play(&mut e, vec![(T, app("firefox.exe", "tab")), (T, open()), (T + MIN, open())], T + 2 * MIN);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].title.as_deref(), Some("tab"));
+        assert!(out[1].background && out[1].title.is_none());
+        assert_eq!(out[1].app, "codex.exe");
+        let switched = e.handle(app("codex.exe", ""), T + 3 * MIN);
+        assert_eq!(switched[0].id, out[1].id);
+        assert_eq!(switched[0].end, Some(T + 3 * MIN));
+        e.handle(open(), T + 3 * MIN);
+        e.tick(T + 4 * MIN);
+        assert_eq!(e.live().find(|s| s.background).unwrap().app, "firefox.exe");
+        assert_eq!(e.handle(Signal::Open(vec![]), T + 5 * MIN).len(), 1);
+        assert_eq!(e.live().count(), 1);
+    }
+
+    #[test]
+    fn background_respects_idle_pause_and_exclusions() {
+        let mut e = engine(|c| c.background = true);
+        let open = || Signal::Open(vec![Foreground { exe: "editor.exe".into(), name: "Editor".into(), path: String::new(), title: String::new() }]);
+        play(&mut e, vec![(T, open())], T + MIN);
+        assert_eq!(e.handle(Signal::Idle { since: T + MIN }, T + 2 * MIN)[0].end, Some(T + MIN));
+        assert!(play(&mut e, vec![(T + 2 * MIN, open())], T + 3 * MIN).is_empty());
+        play(&mut e, vec![(T + 4 * MIN, Signal::Active), (T + 4 * MIN, open())], T + 5 * MIN);
+        let mut cfg = e.config().clone();
+        cfg.exclude.push("editor.exe".into());
+        assert_eq!(e.handle(Signal::Config(cfg), T + 6 * MIN).len(), 1);
+        assert!(e.deadline().is_none());
+        assert!(e.live().next().is_none());
     }
 
     #[test]

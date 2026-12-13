@@ -33,7 +33,7 @@ Both apps update themselves; see [Releases and updates](#releases-and-updates). 
 | Live updates | The widget polls a CDN-cached JSON endpoint | No connection held open per visitor; a hidden tab stops polling |
 | Mobile | Expo for the screens, native Kotlin for the Android tracking service | Shares the TypeScript packages; tracking has to be native to run in the background |
 | Accounts | None: a handle, and a key each device makes for itself | Nothing to sign in to; a new device is added with a short code from one you already have |
-| Android foreground app | Usage events read every 15 s while the screen is on | Android has no callback for it short of an accessibility service, which is far more access than this needs |
+| Android foreground app | Usage events read every 5 s while the phone is unlocked | Android has no callback for it short of an accessibility service, which is far more access than this needs |
 | Android engine | Ported to Kotlin from `ima-core`, with the same tests, rather than linked through JNI | About 400 lines of logic; JNI would add a cross-compiling toolchain and a native library per CPU |
 | Android tracker process | Its own process, apart from the settings screen | What runs all day is then 12 MB instead of the whole React Native app |
 | Android package id | `dev.lh3k.ima` | Follows the domain kofuda is served from |
@@ -130,6 +130,7 @@ Click the tray icon. Every category is a switch:
 | Music | Whatever Windows reports as playing: Spotify, browsers, VLC and so on |
 | Apps | The app whose window is in front |
 | Games | The same, for apps recognised as games |
+| Background apps | Off by default. Shows other open windows, including minimized ones, with separate timers. Apps, Games, exclusions and Pause still apply |
 | Window titles | Off by default. Adds the front window's title to app activity |
 | Hide *app* | Never track this app, in any category |
 | Pause | Stops everything |
@@ -138,6 +139,10 @@ Click the tray icon. Every category is a switch:
 The rule the product is built on: **a category that is off is not collected.** The tracker stops listening to that source in Windows, and the filter that decides what may be recorded runs before anything is queued for upload. Switching something off ends its live session at once. The rule lives in `crates/ima-core/src/engine.rs` and is covered by tests there.
 
 Settings are a JSON file (`%APPDATA%\ima\config.json`, or "Settings file" in the menu). Edits apply when the file is saved.
+
+**Android Basic.** Turn on Apps and allow Usage access. Switch to another app and keep it open for at least five seconds. The tracker skips ima itself and the launcher. Check the notification for missing access or a connection problem. Basic needs no notification listener. Background apps includes launchable apps with ongoing foreground services reported by Android while the phone is unlocked. A Recents entry alone does not show that an app is running.
+
+**Using more than one device.** Pair the devices on the same name. The live list combines copies of the same app, prefers focus, and shows the elapsed time for the current state. History counts overlapping intervals for that app once. The `ms` field counts focused time and `backgroundMs` counts time when no device had the app in focus. Background time never adds to the screen-time total. Music sessions remain separate from app usage. Background sessions have `background: true` and never include window titles. The raw history session list preserves each device's records.
 
 On Android the same switches are the app's one screen: Music, Apps, Games, "Leave out apps" (a searchable list of what is installed), "Pause everything" and "Public history". There are no window titles on Android. The same rule holds: with Music off the tracker is not registered for media sessions at all, with Apps and Games both off it does not read usage events, and paused or with everything off the tracker is not running. Taking away either kind of access in Android's settings ends what it was showing at once.
 
@@ -178,7 +183,7 @@ The card takes these as query parameters, the widget as attributes (`hide_title`
 | `radius`, `hide_border` | Corner radius in px; `1` to drop the border |
 | `title`, `hide_title` | Your own heading, or none |
 | `hide` | Categories to leave out, e.g. `hide=app` |
-| `max` | Most rows shown |
+| `max` | Most rows shown. Defaults to 128 live rows and 5 history rows |
 | `range` | For `today`: `today`, `week` or `month` |
 | `width` | 260 to 600 |
 | `art` | `0` to show the line icons instead of app icons and covers |
@@ -192,7 +197,7 @@ Measured on Windows 11 with the release build (682 kB exe then; 760 kB now that 
 | Nothing live (switches off or nothing happening), 60 s | 0 ms | 3.6 MB | 3.8 MB |
 | Music and an app live, windows being switched, 90 s | under 16 ms (below what Windows reports) | 9.5 MB | 3.8 MB |
 
-It used 109 ms of CPU in total over its first 283 seconds, startup included. It is asleep unless Windows tells it something changed; the one recurring timer is a 30-second "still here" to the server, and only while something is live.
+It used 109 ms of CPU in total over its first 283 seconds, startup included. Those measurements predate optional background tracking, which checks open windows every five seconds.
 
 On Android, measured on an Android 11 emulator (x86_64) with the release build (a 20 MB APK for one CPU type; the published one carries two and is 38 MB). This is the tracker's own process, started by the system with the app closed:
 
@@ -202,7 +207,7 @@ On Android, measured on an Android 11 emulator (x86_64) with the release build (
 | Music and an app live, 90 s | 20 ms | 13.1 MB |
 | Screen off, nothing playing, 60 s | 0 ms | 12.5 MB |
 
-It used 130 ms of CPU in its first six minutes, startup included. Music arrives by callback; the only thing it does on a timer is read the usage events every 15 seconds, and only while the screen is on. The settings screen is a separate process (58 MB with React Native loaded) that exists only while the app is open. A debug build of the tracker is about 41 MB, so measure the release build.
+It used 130 ms of CPU in its first six minutes, startup included. Those measurements used the older 15-second usage poll. The settings screen is a separate process (58 MB with React Native loaded) that exists only while the app is open. A debug build of the tracker is about 41 MB, so measure the release build.
 
 ## Releases and updates
 
@@ -232,7 +237,7 @@ They are not in the repo and nothing uploads them. **Back that folder up.** Ever
 
 ## Host your own
 
-The backend runs anywhere Node does and keeps its data in Postgres. On a server of your own: `node apps/server/dev.ts` behind a reverse proxy, with `DATABASE_URL` pointing at your Postgres. On Vercel: import the repo (the build is `vercel.json`'s), add a Postgres database from the Marketplace (Neon, for one, sets `DATABASE_URL` and `POSTGRES_URL` on the project) or set `DATABASE_URL` yourself for a database you already have, then set the sign-up variables below and redeploy. The tables are made on the first request; there is no migration step to run.
+The backend runs anywhere Node does and uses PostgreSQL 14 or later for range aggregation. Update the backend before enabling Background apps on the trackers. On a server of your own: `node apps/server/dev.ts` behind a reverse proxy, with `DATABASE_URL` pointing at your Postgres. On Vercel: import the repo (the build is `vercel.json`'s), add a Postgres database from the Marketplace (Neon, for one, sets `DATABASE_URL` and `POSTGRES_URL` on the project) or set `DATABASE_URL` yourself for a database you already have, then set the sign-up variables below and redeploy. The tables are made on the first request; there is no migration step to run.
 
 With no `DATABASE_URL`, `dev.ts` keeps the data in `apps/server/.data/pg` using PGlite. That is meant for development: one process, no backups.
 

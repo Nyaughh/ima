@@ -20,6 +20,8 @@ pub struct Session {
     pub app: String,
     /// Name to show for the app.
     pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +105,8 @@ pub struct Media {
 #[derive(Clone, Debug)]
 pub enum Signal {
     Foreground(Option<Foreground>),
+    /// Snapshot of open apps, including the one in front.
+    Open(Vec<Foreground>),
     /// The foreground window's title changed.
     Title(String),
     Media(Option<Media>),

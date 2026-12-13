@@ -22,6 +22,7 @@ data class Session(
   val end: Long?,
   /** The name of its picture (an app icon or a track cover), see [Art]. */
   val art: String? = null,
+  val background: Boolean = false,
 )
 
 /**
@@ -57,6 +58,7 @@ data class Media(val source: String, val sourceName: String, val title: String, 
 /** Everything the platform tells the engine. */
 sealed interface Signal {
   data class Focus(val foreground: Foreground?) : Signal
+  data class Open(val apps: List<Foreground>) : Signal
   data class Title(val title: String) : Signal
   data class Playing(val media: Media?) : Signal
   data class Idle(val since: Long) : Signal
@@ -74,6 +76,7 @@ data class Config(
   val paused: Boolean = false,
   val categories: Categories = Categories(),
   val windowTitles: Boolean = false,
+  val background: Boolean = false,
   /** Apps that are never tracked in any category, by package name. */
   val exclude: List<String> = emptyList(),
   /** Apps to treat as games, and apps wrongly detected as games. */
